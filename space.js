@@ -15,7 +15,7 @@ const robots = [];
 const robotMixers = [];
 const robotActions = [];
 
-const detectionRange = 8;
+const detectionRange = 24;
 const robotSpeed = 0.08;
 
 const clock = new THREE.Clock();
@@ -879,6 +879,20 @@ function createPrisonCell(x, z)
         }
     }
 
+    const roofBarX = new THREE.BoxGeometry(5.2, 0.16, 0.16);
+    const roofBarZ = new THREE.BoxGeometry(0.16, 0.16, 5.2);
+
+    for(let offset = -2; offset <= 2; offset += 0.8)
+    {
+        const crossbar = new THREE.Mesh(roofBarX, cellMaterial);
+        crossbar.position.set(0, 3.9, offset);
+        group.add(crossbar);
+
+        const lengthwiseBar = new THREE.Mesh(roofBarZ, cellMaterial);
+        lengthwiseBar.position.set(offset, 3.9, 0);
+        group.add(lengthwiseBar);
+    }
+
     const door = new THREE.Group();
     door.position.z = 2.6;
 
@@ -1116,6 +1130,24 @@ function createRobot(x, z, patrolCenter, patrolRadius, patrolPhase)
                 patrolPhase;
             robot.userData.patrolStartTime =
                 Date.now() * 0.001;
+            robot.userData.lightDirection =
+                new THREE.Vector3(0, 0, 1);
+            robot.userData.searchlightAngle = 0.48;
+
+            const searchlight = new THREE.SpotLight(
+                0xff5038,
+                35,
+                detectionRange,
+                robot.userData.searchlightAngle,
+                0.55,
+                1.5
+            );
+
+            searchlight.position.set(0, 1.2, 0);
+            searchlight.target.position.set(x, 0.5, z + 1);
+            robot.add(searchlight);
+            scene.add(searchlight.target);
+            robot.userData.searchlight = searchlight;
 
             scene.add(robot);
 
@@ -1724,6 +1756,37 @@ function checkCollision()
 // Robot Patrol and Chase
 // ---------------------------------------------------
 
+function isRobotPositionBlocked(x, z)
+{
+    return prisonCells.some((cell) =>
+        Math.abs(x - cell.group.position.x) < 3.5 &&
+        Math.abs(z - cell.group.position.z) < 3.5
+    );
+}
+
+function moveRobotSafely(robot, direction, distance)
+{
+    const nextX = robot.position.x + direction.x * distance;
+    const nextZ = robot.position.z + direction.z * distance;
+
+    if(!isRobotPositionBlocked(nextX, nextZ))
+    {
+        robot.position.x = nextX;
+        robot.position.z = nextZ;
+        return;
+    }
+
+    if(!isRobotPositionBlocked(nextX, robot.position.z))
+    {
+        robot.position.x = nextX;
+    }
+
+    if(!isRobotPositionBlocked(robot.position.x, nextZ))
+    {
+        robot.position.z = nextZ;
+    }
+}
+
 function updateRobots()
 {
     if(!player)
@@ -1742,12 +1805,22 @@ function updateRobots()
             robot.position.distanceTo(
                 player.position
             );
+        const toPlayer = new THREE.Vector3(
+            player.position.x - robot.position.x,
+            0,
+            player.position.z - robot.position.z
+        );
+        const playerInSearchlight =
+            distance <= detectionRange &&
+            toPlayer.lengthSq() > 0 &&
+            toPlayer.normalize().dot(robot.userData.lightDirection) >=
+                Math.cos(robot.userData.searchlightAngle);
 
         const action =
             robotActions[index];
 
         // Chase the player
-        if(distance < detectionRange)
+        if(playerInSearchlight)
         {
             robot.lookAt(
                 player.position.x,
@@ -1765,13 +1838,11 @@ function updateRobots()
 
             direction.y = 0;
             direction.normalize();
+            robot.userData.lightDirection.copy(direction);
 
             if(distance > 2.5)
             {
-                robot.position.addScaledVector(
-                    direction,
-                    robotSpeed
-                );
+                moveRobotSafely(robot, direction, robotSpeed);
             }
 
             // Start punching
@@ -1819,13 +1890,18 @@ function updateRobots()
             if(direction.length() > 0.1)
             {
                 direction.normalize();
+                robot.userData.lightDirection.copy(direction);
 
-                robot.position.addScaledVector(
-                    direction,
-                    0.05
-                );
+                moveRobotSafely(robot, direction, 0.05);
             }
         }
+
+        const lightDirection = robot.userData.lightDirection;
+        robot.userData.searchlight.target.position.set(
+            robot.position.x + lightDirection.x * detectionRange,
+            0.5,
+            robot.position.z + lightDirection.z * detectionRange
+        );
     });
 }
 
