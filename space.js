@@ -569,25 +569,42 @@ function createDistantCraters(count)
 function createPrisonPerimeter()
 {
     const wallMaterial = new THREE.MeshStandardMaterial({
-        color: 0x414b5b,
-        roughness: 0.72,
-        metalness: 0.65
+        color: 0x697681,
+        roughness: 0.48,
+        metalness: 0.82
     });
 
     function addWall(x, z, alongX)
     {
-        const wall = new THREE.Mesh(
-            new THREE.BoxGeometry(
-                alongX ? 18 : 1,
-                8,
-                alongX ? 1 : 18
-            ),
-            wallMaterial
+        const wall = new THREE.Group();
+        const barGeometry = new THREE.BoxGeometry(0.24, 8, 0.24);
+        const railGeometry = new THREE.BoxGeometry(
+            alongX ? 18 : 0.3,
+            0.28,
+            alongX ? 0.3 : 18
         );
 
+        for(let offset = -8.25; offset <= 8.25; offset += 1.5)
+        {
+            const bar = new THREE.Mesh(barGeometry, wallMaterial);
+            bar.position.set(
+                alongX ? offset : 0,
+                0,
+                alongX ? 0 : offset
+            );
+            bar.castShadow = true;
+            wall.add(bar);
+        }
+
+        for(const height of [-3.6, 0, 3.6])
+        {
+            const rail = new THREE.Mesh(railGeometry, wallMaterial);
+            rail.position.y = height;
+            rail.castShadow = true;
+            wall.add(rail);
+        }
+
         wall.position.set(x, 4, z);
-        wall.castShadow = true;
-        wall.receiveShadow = true;
         scene.add(wall);
         terrainObstacles.push(wall);
     }
@@ -950,7 +967,7 @@ gltfLoader.load(
         );
 
         let spawnPosition =
-            new THREE.Vector3(87, 0, 87);
+            new THREE.Vector3(0, 0, 124);
 
         let spawnFound = false;
 
@@ -960,9 +977,9 @@ gltfLoader.load(
             {
                 const candidate =
                     new THREE.Vector3(
-                        87 + Math.cos(angle) * radius,
+                        spawnPosition.x + Math.cos(angle) * radius,
                         0,
-                        87 + Math.sin(angle) * radius
+                        spawnPosition.z + Math.sin(angle) * radius
                     );
 
                 playerBox.setFromCenterAndSize(
@@ -1053,9 +1070,9 @@ gltfLoader.load(
         alien = gltf.scene;
 
         alien.position.set(
-            82,
+            -3,
             0,
-            87
+            124
         );
 
         alien.scale.setScalar(2);
