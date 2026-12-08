@@ -1005,9 +1005,7 @@ gltfLoader.load(
 
                 for(const obstacle of terrainObstacles)
                 {
-                    obstacleBox.setFromObject(obstacle);
-
-                    if(playerBox.intersectsBox(obstacleBox))
+                    if(obstacleIntersectsPlayerBox(obstacle))
                     {
                         blocked = true;
                         break;
@@ -1136,7 +1134,7 @@ function createRobot(x, z, patrolCenter, patrolRadius, patrolPhase)
 
             const searchlight = new THREE.SpotLight(
                 0xff5038,
-                35,
+                200,
                 detectionRange,
                 robot.userData.searchlightAngle,
                 0.55,
@@ -1719,9 +1717,7 @@ function checkCollision()
     // Rock and crystal collisions
     for(const obstacle of terrainObstacles)
     {
-        obstacleBox.setFromObject(obstacle);
-
-        if(playerBox.intersectsBox(obstacleBox))
+        if(obstacleIntersectsPlayerBox(obstacle))
         {
             return true;
         }
@@ -1750,6 +1746,27 @@ function checkCollision()
     }
 
     return false;
+}
+
+function obstacleIntersectsPlayerBox(obstacle)
+{
+    if(obstacle.isMesh)
+    {
+        obstacleBox.setFromObject(obstacle);
+        return playerBox.intersectsBox(obstacleBox);
+    }
+
+    let intersects = false;
+
+    obstacle.traverse((child) => {
+        if(!intersects && child.isMesh)
+        {
+            obstacleBox.setFromObject(child);
+            intersects = playerBox.intersectsBox(obstacleBox);
+        }
+    });
+
+    return intersects;
 }
 
 // ---------------------------------------------------
