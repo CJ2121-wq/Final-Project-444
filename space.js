@@ -38,6 +38,7 @@ const maxActiveExplosions = 4;
 
 const detectionRange = 24;
 const robotSpeed = 0.08;
+const maxRobotShadowLights = 2;
 
 const clock = new THREE.Clock();
 
@@ -235,7 +236,7 @@ renderer.shadowMap.enabled =
     true;
 
 renderer.shadowMap.type =
-    THREE.PCFSoftShadowMap;
+    THREE.PCFShadowMap;
 
 document.body.appendChild(
     renderer.domElement
@@ -1736,6 +1737,36 @@ const cellMaterial =
         roughness: 0.65
     });
 
+function createPrisonBarInstances(geometry, placements)
+{
+    const bars =
+        new THREE.InstancedMesh(
+            geometry,
+            cellMaterial,
+            placements.length
+        );
+    const transform = new THREE.Object3D();
+
+    placements.forEach((placement, index) => {
+        transform.position.set(
+            placement.x,
+            placement.y,
+            placement.z
+        );
+        transform.rotation.y = placement.rotationY || 0;
+        transform.updateMatrix();
+        bars.setMatrixAt(index, transform.matrix);
+    });
+
+    bars.instanceMatrix.needsUpdate = true;
+    bars.computeBoundingBox();
+    bars.computeBoundingSphere();
+    bars.castShadow = true;
+    bars.receiveShadow = true;
+
+    return bars;
+}
+
 function createPrisonKey(x, z)
 {
     const key = new THREE.Group();
@@ -1780,60 +1811,84 @@ function createPrisonCell(x, z)
     const barGeometry =
         new THREE.BoxGeometry(0.16, 3.8, 0.16);
 
+    const barOffsets = [];
+
     for(let offset = -2; offset <= 2; offset += 0.8)
     {
-        const backBar = new THREE.Mesh(
-            barGeometry,
-            cellMaterial
-        );
+        barOffsets.push(offset);
+    }
 
-        backBar.position.set(offset, 2, -2.6);
-        group.add(backBar);
+    const perimeterPlacements = [];
+
+    for(const offset of barOffsets)
+    {
+        perimeterPlacements.push({
+            x: offset,
+            y: 2,
+            z: -2.6
+        });
 
         for(const side of [-1, 1])
         {
-            const sideBar = new THREE.Mesh(
-                barGeometry,
-                cellMaterial
-            );
-
-            sideBar.position.set(
-                side * 2.6,
-                2,
-                offset
-            );
-
-            group.add(sideBar);
+            perimeterPlacements.push({
+                x: side * 2.6,
+                y: 2,
+                z: offset
+            });
         }
     }
 
+    group.add(
+        createPrisonBarInstances(
+            barGeometry,
+            perimeterPlacements
+        )
+    );
+
     const roofBarX = new THREE.BoxGeometry(5.2, 0.16, 0.16);
-    const roofBarZ = new THREE.BoxGeometry(0.16, 0.16, 5.2);
+    const roofPlacements = [];
 
-    for(let offset = -2; offset <= 2; offset += 0.8)
+    for(const offset of barOffsets)
     {
-        const crossbar = new THREE.Mesh(roofBarX, cellMaterial);
-        crossbar.position.set(0, 3.9, offset);
-        group.add(crossbar);
-
-        const lengthwiseBar = new THREE.Mesh(roofBarZ, cellMaterial);
-        lengthwiseBar.position.set(offset, 3.9, 0);
-        group.add(lengthwiseBar);
+        roofPlacements.push({
+            x: 0,
+            y: 3.9,
+            z: offset
+        });
+        roofPlacements.push({
+            x: offset,
+            y: 3.9,
+            z: 0,
+            rotationY: Math.PI / 2
+        });
     }
+
+    group.add(
+        createPrisonBarInstances(
+            roofBarX,
+            roofPlacements
+        )
+    );
 
     const door = new THREE.Group();
     door.position.z = 2.6;
+    const doorPlacements = [];
 
-    for(let offset = -2; offset <= 2; offset += 0.8)
+    for(const offset of barOffsets)
     {
-        const doorBar = new THREE.Mesh(
-            barGeometry,
-            cellMaterial
-        );
-
-        doorBar.position.set(offset, 2, 0);
-        door.add(doorBar);
+        doorPlacements.push({
+            x: offset,
+            y: 2,
+            z: 0
+        });
     }
+
+    door.add(
+        createPrisonBarInstances(
+            barGeometry,
+            doorPlacements
+        )
+    );
 
     const lock = new THREE.Mesh(
         new THREE.BoxGeometry(0.5, 0.65, 0.3),
@@ -1884,6 +1939,14 @@ group.add(warningLight);
 
 cell.warningLight = warningLight;
 
+    group.traverse((child) => {
+        if(child.isMesh)
+        {
+            child.castShadow = true;
+            child.receiveShadow = true;
+        }
+    });
+
     lock.userData.interactionType = "door";
     lock.userData.cell = cell;
     rayInteractionObjects.push(lock);
@@ -1899,6 +1962,15 @@ cell.warningLight = warningLight;
 
             prisoner.scale.setScalar(1.2);
             prisoner.position.set(0, 0, -0.7);
+
+            prisoner.traverse((child) => {
+                if(child.isMesh)
+                {
+                    child.castShadow = true;
+                    child.receiveShadow = true;
+                }
+            });
+
             group.add(prisoner);
             cell.prisoner = prisoner;
             cell.prisonerAnimations = gltf.animations;
@@ -2431,6 +2503,8 @@ function createRobot(
             robot.userData.patrolPhase =
                 patrolPhase;
             robot.userData.nextShotTime = 0;
+            robot.userData.nextRockShadowCheck = 0;
+            robot.userData.rockInSearchlight = false;
             robot.userData.patrolStartTime =
                 Date.now() * 0.001;
             robot.userData.lightDirection =
@@ -2454,8 +2528,8 @@ function createRobot(
                 z + 1
             );
 
-            searchlight.castShadow = isTowerGuard;
-            const shadowMapSize = isTowerGuard ? 512 : 256;
+            searchlight.castShadow = false;
+            const shadowMapSize = 256;
             searchlight.shadow.mapSize.set(
                 shadowMapSize,
                 shadowMapSize
@@ -3653,6 +3727,7 @@ function fireLaser()
         target.userData.destroyed = true;
         target.userData.mixer.stopAllAction();
         target.userData.searchlight.intensity = 0;
+        target.userData.searchlight.castShadow = false;
         target.traverse((child) => {
             if(child.isMesh)
             {
@@ -3685,6 +3760,7 @@ function fireLaser()
             target.userData.destroyed = true;
             target.userData.mixer.stopAllAction();
             target.userData.searchlight.intensity = 0;
+            target.userData.searchlight.castShadow = false;
             target.traverse((child) => {
                 if(child.isMesh)
                 {
@@ -4163,12 +4239,59 @@ function fireTowerShot(robot)
     damagePlayer();
 }
 
+function searchlightHitsRock(searchlight)
+{
+    const lightOrigin =
+        searchlight.getWorldPosition(new THREE.Vector3());
+    const coneDirection =
+        searchlight.target.getWorldPosition(new THREE.Vector3())
+            .sub(lightOrigin)
+            .normalize();
+
+    for(const collider of terrainRockColliders.values())
+    {
+        const rockCenter =
+            new THREE.Vector3(
+                collider.centerX,
+                (collider.minY + collider.maxY) / 2,
+                collider.centerZ
+            );
+        const toRock = rockCenter.sub(lightOrigin);
+        const distance = toRock.length();
+
+        if(distance > searchlight.distance)
+        {
+            continue;
+        }
+
+        const rockRadius = Math.max(
+            collider.radiusX,
+            collider.radiusZ,
+            (collider.maxY - collider.minY) / 2
+        );
+
+        if(distance <= rockRadius ||
+            coneDirection.dot(toRock.normalize()) >=
+                Math.cos(
+                    searchlight.angle +
+                    Math.asin(Math.min(rockRadius / distance, 1))
+                ))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function updateRobots()
 {
     if(!player || gameOver || missionComplete)
     {
         return;
     }
+
+    const shadowCandidates = [];
 
     robots.forEach((robot, index) => {
 
@@ -4233,6 +4356,26 @@ function updateRobots()
                 coneDirection.dot(toPlayer.normalize()) >=
                     Math.cos(searchlight.angle);
 
+            const currentTime = Date.now();
+
+            if(currentTime >= robot.userData.nextRockShadowCheck)
+            {
+                robot.userData.rockInSearchlight =
+                    searchlightHitsRock(searchlight);
+                robot.userData.nextRockShadowCheck =
+                    currentTime + 500;
+            }
+
+            if(playerInSearchlight || robot.userData.rockInSearchlight)
+            {
+                shadowCandidates.push({
+                    robot,
+                    priority: playerInSearchlight
+                        ? 10000 - distanceToPlayer
+                        : 1000 - distanceToPlayer
+                });
+            }
+
             if(playerInSearchlight &&
                 Date.now() >= robot.userData.nextShotTime)
             {
@@ -4258,9 +4401,6 @@ function updateRobots()
             toPlayer.lengthSq() > 0 &&
             toPlayer.normalize().dot(robot.userData.lightDirection) >=
                 Math.cos(robot.userData.searchlightAngle);
-
-        robot.userData.searchlight.castShadow =
-            playerInSearchlight;
 
         const action =
             robotActions[index];
@@ -4353,7 +4493,57 @@ function updateRobots()
             0.5,
             robot.position.z + lightDirection.z * detectionRange
         );
+
+        const searchlight =
+            robot.userData.searchlight;
+        const currentTime = Date.now();
+
+        if(currentTime >= robot.userData.nextRockShadowCheck)
+        {
+            robot.userData.rockInSearchlight =
+                searchlightHitsRock(searchlight);
+            robot.userData.nextRockShadowCheck =
+                currentTime + 500;
+        }
+
+        if(playerInSearchlight || robot.userData.rockInSearchlight)
+        {
+            shadowCandidates.push({
+                robot,
+                priority: playerInSearchlight
+                    ? 10000 - distance
+                    : 100 - distance
+            });
+        }
     });
+
+    shadowCandidates.sort(
+        (a, b) => b.priority - a.priority
+    );
+
+    const shadowCastingRobots =
+        new Set(
+            shadowCandidates
+                .slice(0, maxRobotShadowLights)
+                .map(({ robot }) => robot)
+        );
+
+    for(const robot of robots)
+    {
+        const shouldCastShadow =
+            !robot.userData.destroyed &&
+            shadowCastingRobots.has(robot);
+
+        if(robot.userData.searchlight.castShadow !== shouldCastShadow)
+        {
+            robot.userData.searchlight.castShadow = shouldCastShadow;
+
+            if(shouldCastShadow)
+            {
+                robot.userData.searchlight.shadow.needsUpdate = true;
+            }
+        }
+    }
 }
 
 function isPrisonerPathBlocked(x, z)
