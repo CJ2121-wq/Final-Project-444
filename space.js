@@ -24,6 +24,7 @@ const playerBox = new THREE.Box3();
 const obstacleBox = new THREE.Box3();
 
 const raycaster = new THREE.Raycaster();
+const rayInteractionObjects = [];
 
 const collectibles = [];
 const bluePowerSources = [];
@@ -266,10 +267,38 @@ Object.assign(
 );
 
 weaponStatus.textContent =
-    "Laser: F / Click | Blue Charge: 20/100";
+    "Laser: F / Space | Blue Charge: 20/100";
 
 document.body.appendChild(
     weaponStatus
+);
+
+const interactionStatus =
+    document.createElement("div");
+
+Object.assign(
+    interactionStatus.style,
+    {
+        position: "fixed",
+        left: "50%",
+        bottom: "70px",
+        transform: "translateX(-50%)",
+        zIndex: "10",
+        minWidth: "220px",
+        padding: "8px 12px",
+        borderRadius: "6px",
+        background: "rgba(20, 24, 38, 0.88)",
+        color: "#dff7ff",
+        fontFamily: "monospace",
+        fontSize: "15px",
+        textAlign: "center",
+        pointerEvents: "none",
+        display: "none"
+    }
+);
+
+document.body.appendChild(
+    interactionStatus
 );
 
 // ---------------------------------------------------
@@ -934,6 +963,10 @@ function createPrisonCell(x, z)
         escaped: false
     };
 
+    lock.userData.interactionType = "door";
+    lock.userData.cell = cell;
+    rayInteractionObjects.push(lock);
+
     prisonCells.push(cell);
 
     gltfLoader.load(
@@ -1069,6 +1102,9 @@ gltfLoader.load(
             0.5
         );
 
+        spaceship.userData.interactionType = "spaceship";
+        rayInteractionObjects.push(spaceship);
+
         scene.add(spaceship);
     }
 );
@@ -1186,6 +1222,8 @@ function createRobot(
 
             scene.add(robot);
 
+            robot.userData.interactionType = "robot";
+            rayInteractionObjects.push(robot);
             robots.push(robot);
 
             const mixer =
@@ -1431,25 +1469,203 @@ window.addEventListener(
     }
 );
 
-renderer.domElement.addEventListener(
-    "pointerdown",
-    (event) => {
-        if(event.button === 0)
-        {
-            fireLaser();
-        }
-    }
-);
-
 // ---------------------------------------------------
 // Raycasting Interaction
 // ---------------------------------------------------
+
+function getForwardRayHit(range, objects)
+{
+    if(!player)
+    {
+        return null;
+    }
+
+    player.updateMatrixWorld(true);
+
+    const direction =
+        new THREE.Vector3(0, 0, 1);
+
+    direction.applyQuaternion(
+        player.getWorldQuaternion(
+            new THREE.Quaternion()
+        )
+    );
+
+    const origin =
+        new THREE.Vector3(
+            player.position.x,
+            1.5,
+            player.position.z
+        );
+
+    raycaster.set(origin, direction);
+    raycaster.far = range;
+
+    const hits =
+        raycaster.intersectObjects(objects, true);
+
+    return hits.length > 0 ? hits[0] : null;
+}
+
+function findRootInteractionObject(hitObject)
+{
+    let target = hitObject;
+
+    while(target.parent && !target.userData.interactionType)
+    {
+        target = target.parent;
+    }
+
+    return target.userData.interactionType
+        ? target
+        : null;
+}
+
+function updateInteractionPrompt()
+{
+    const hit =
+        getForwardRayHit(8, rayInteractionObjects);
+
+    if(!hit)
+    {
+        interactionStatus.style.display = "none";
+        return;
+    }
+
+    const target =
+        findRootInteractionObject(hit.object);
+
+    if(!target)
+    {
+        interactionStatus.style.display = "none";
+        return;
+    }
+
+    if(target.userData.interactionType === "door")
+    {
+        const cell = target.userData.cell;
+
+        if(cell && !cell.freed)
+        {
+            interactionStatus.textContent =
+                "E: unlock prison cell";
+            interactionStatus.style.display = "block";
+            return;
+        }
+    }
+
+    if(target.userData.interactionType === "robot")
+    {
+        const status = target.userData.destroyed
+            ? "Robot offline"
+            : "Alien guard | F: fire laser";
+
+        interactionStatus.textContent = status;
+        interactionStatus.style.display = "block";
+        return;
+    }
+
+    if(target.userData.interactionType === "spaceship")
+    {
+        const ready =
+            crystalsCollected === totalCrystals &&
+            prisonersFreed === totalPrisoners;
+
+        interactionStatus.textContent = ready
+            ? "E: complete mission"
+            : "Spaceship | recover crystals and free miners";
+        interactionStatus.style.display = "block";
+    }
+}
 
 function checkInteraction()
 {
     if(!player || missionComplete)
     {
         return;
+    }
+
+    const directHit =
+        getForwardRayHit(8, rayInteractionObjects);
+
+    if(directHit)
+    {
+        const directTarget =
+            findRootInteractionObject(directHit.object);
+
+        if(directTarget &&
+            directTarget.userData.interactionType === "spaceship")
+        {
+            if(crystalsCollected === totalCrystals &&
+                prisonersFreed === totalPrisoners)
+            {
+                missionComplete = true;
+                objectiveStatus.textContent =
+                    "Mission Complete! Crystals recovered and miners freed!";
+                objectiveStatus.style.background =
+                    "rgba(52, 180, 120, 0.92)";
+                interactionStatus.style.display = "none";
+            }
+            else
+            {
+                objectiveStatus.textContent =
+                    "Return when every crystal is recovered and every miner is freed!";
+            }
+            return;
+        }
+
+        if(directTarget &&
+            directTarget.userData.interactionType === "door")
+        {
+            const nearbyCell = directTarget.userData.cell;
+
+            if(nearbyCell && !nearbyCell.freed)
+            {
+                if(keysCollected === 0)
+                {
+                    objectiveStatus.textContent =
+                        "Cell locked. Find a glowing key! | Keys " +
+                        keysCollected + "/3 | E: interact";
+                    return;
+                }
+
+                keysCollected--;
+                prisonersFreed++;
+                nearbyCell.freed = true;
+                nearbyCell.door.position.x = 5;
+
+                const cellObstacleIndex =
+                    terrainObstacles.indexOf(nearbyCell.group);
+
+                if(cellObstacleIndex !== -1)
+                {
+                    terrainObstacles.splice(cellObstacleIndex, 1);
+                }
+
+                updateObjectiveStatus();
+
+                if(collectSound.buffer)
+                {
+                    if(collectSound.isPlaying)
+                    {
+                        collectSound.stop();
+                    }
+                    collectSound.play();
+                }
+                return;
+            }
+        }
+
+        if(directTarget &&
+            directTarget.userData.interactionType === "robot")
+        {
+            interactionStatus.textContent =
+                directTarget.userData.destroyed
+                    ? "This robot is offline."
+                    : "Alien guard detected. F or Space fires the laser.";
+            interactionStatus.style.display = "block";
+            return;
+        }
     }
 
     let nearbyKey = null;
@@ -1808,7 +2024,7 @@ function fireLaser()
     }, 90);
 
     weaponStatus.textContent =
-        "Laser: F / Click | Blue Charge: " +
+        "Laser: F / Space | Blue Charge: " +
         blueCharge + "/" + blueChargeCapacity;
 }
 
@@ -2176,11 +2392,12 @@ if(player)
     }
 }
     updateRobots();
+    updateInteractionPrompt();
 
     if(player)
-    {
+{
         weaponStatus.textContent =
-            "Laser: F / Click | Blue Charge: " +
+            "Laser: F / Space | Blue Charge: " +
             blueCharge + "/" + blueChargeCapacity;
     }
 
@@ -2193,27 +2410,6 @@ if(player)
     crystal.position.y =
         1.5 + Math.sin(Date.now() * 0.003) * 0.3;
 });
-
-    if(player && spaceship && !missionComplete)
-{
-    const distanceToShip =
-        player.position.distanceTo(
-            spaceship.position
-        );
-
-    if(distanceToShip < 4 &&
-        crystalsCollected === totalCrystals &&
-        prisonersFreed === totalPrisoners)
-    {
-        missionComplete = true;
-
-        objectiveStatus.textContent =
-            "Mission Complete! Crystals recovered and miners freed!";
-
-        objectiveStatus.style.background =
-            "rgba(52, 180, 120, 0.92)";
-    }
-}
 
     controls.update();
 
