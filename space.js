@@ -9,6 +9,11 @@ import { GLTFLoader } from
 // ---------------------------------------------------
 
 let spaceship;
+let spaceshipMixer;
+let spaceshipTakeoff = false;
+let spaceshipEngine;
+let spaceshipEngineLight;
+let takeoffTime = 0;
 let alien;
 let alienStartTime;
 const robots = [];
@@ -29,6 +34,8 @@ const raycaster = new THREE.Raycaster();
 const rayInteractionObjects = [];
 
 const collectibles = [];
+const healthPickups = [];
+const healthRestore = 25;
 const bluePowerSources = [];
 const prisonKeys = [];
 const prisonCells = [];
@@ -336,6 +343,22 @@ healthContainer.appendChild(healthText);
 healthContainer.appendChild(healthBackground);
 
 document.body.appendChild(healthContainer);
+
+const damageOverlay =
+    document.createElement("div");
+
+Object.assign(damageOverlay.style, {
+    position: "fixed",
+    inset: "0",
+    background:
+        "radial-gradient(transparent 30%, rgba(255, 0, 0, 0.65))",
+    opacity: "0",
+    transition: "opacity 0.2s",
+    pointerEvents: "none",
+    zIndex: "9"
+});
+
+document.body.appendChild(damageOverlay);
 
 const interactionStatus =
     document.createElement("div");
@@ -883,6 +906,40 @@ createCollectible(-30, -24);
 createCollectible(50, -40);
 createCollectible(-70, 40);
 createCollectible(70, 70);
+
+// ---------------------------------------------------
+// Health Pickups
+// ---------------------------------------------------
+
+const healthMaterial =
+    new THREE.MeshStandardMaterial({
+        color: 0x44ff77,
+        emissive: 0x22aa44,
+        emissiveIntensity: 0.8,
+        roughness: 0.3
+    });
+
+function createHealthPickup(x, z)
+{
+    const crystal =
+        new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.8),
+            healthMaterial
+        );
+
+    crystal.position.set(x, 1.5, z);
+    crystal.scale.set(0.8, 2, 0.8);
+
+    scene.add(crystal);
+    healthPickups.push(crystal);
+}
+
+createHealthPickup(-20, 35);
+createHealthPickup(30, 25);
+createHealthPickup(-42, -35);
+createHealthPickup(40, -60);
+createHealthPickup(20, 80);
+createHealthPickup(-65, 15);
 
 // ---------------------------------------------------
 // Prison Keys and Cells
@@ -1705,9 +1762,150 @@ function updateInteractionPrompt()
     }
 }
 
+// ---------------------------------------------------
+// Spaceship Takeoff Animation
+// ---------------------------------------------------
+
+function startSpaceshipTakeoff()
+{
+    if(!spaceship || spaceshipTakeoff)
+    {
+        return;
+    }
+
+    spaceshipTakeoff = true;
+    takeoffTime = 0;
+
+    const startY = spaceship.position.y;
+
+    const takeoffTrack =
+        new THREE.NumberKeyframeTrack(
+            ".position[y]",
+            [0, 1, 2, 3, 4, 5, 6],
+            [
+                startY,
+                startY + 1,
+                startY + 4,
+                startY + 12,
+                startY + 30,
+                startY + 75,
+                startY + 200
+            ]
+        );
+
+    const takeoffClip =
+        new THREE.AnimationClip(
+            "SpaceshipTakeoff",
+            6,
+            [takeoffTrack]
+        );
+
+    spaceshipMixer =
+        new THREE.AnimationMixer(spaceship);
+
+    const action =
+        spaceshipMixer.clipAction(takeoffClip);
+
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+
+    action.play();
+
+    // Glowing engine flame
+    spaceshipEngine =
+        new THREE.Mesh(
+            new THREE.ConeGeometry(0.8, 4, 16),
+
+            new THREE.MeshBasicMaterial({
+                color: 0x55ccff,
+                transparent: true,
+                opacity: 0.9
+            })
+        );
+
+    spaceshipEngine.rotation.x = Math.PI;
+
+    scene.add(spaceshipEngine);
+
+    // Engine light
+    spaceshipEngineLight =
+        new THREE.PointLight(
+            0x55ccff,
+            150,
+            20
+        );
+
+    scene.add(spaceshipEngineLight);
+
+    objectiveStatus.textContent =
+        "All objectives complete! Spaceship launching...";
+}
+
+function updateSpaceshipTakeoff(delta)
+{
+    if(!spaceshipTakeoff)
+    {
+        return;
+    }
+
+    takeoffTime += delta;
+
+    if(spaceshipMixer)
+    {
+        spaceshipMixer.update(delta);
+    }
+
+    // Keep the engine flame underneath the ship
+    spaceshipEngine.position.copy(
+        spaceship.position
+    );
+
+    spaceshipEngine.position.y -= 2;
+
+    // Flickering engine effect
+    spaceshipEngine.scale.y =
+        1 + Math.random() * 0.5;
+
+    spaceshipEngine.material.opacity =
+        0.7 + Math.random() * 0.3;
+
+    spaceshipEngineLight.position.copy(
+        spaceshipEngine.position
+    );
+
+    spaceshipEngineLight.intensity =
+        100 + Math.random() * 100;
+
+    // End the takeoff after six seconds
+    if(takeoffTime >= 6)
+    {
+        spaceship.visible = false;
+
+        scene.remove(spaceshipEngine);
+        scene.remove(spaceshipEngineLight);
+
+        spaceshipEngine.geometry.dispose();
+        spaceshipEngine.material.dispose();
+
+        spaceshipTakeoff = false;
+
+        objectiveStatus.textContent =
+            "MISSION COMPLETE! You escaped the planet " +
+            "and rescued all three miners! Press R to restart.";
+
+        objectiveStatus.style.background =
+            "rgba(52, 180, 120, 0.92)";
+    }
+}
+
 function checkInteraction()
 {
     if(!player || missionComplete || gameOver)
+    {
+        return;
+    }
+
+    if(collectHealthPickup())
     {
         return;
     }
@@ -1724,14 +1922,13 @@ function checkInteraction()
             directTarget.userData.interactionType === "spaceship")
         {
             if(crystalsCollected === totalCrystals &&
-                prisonersFreed === totalPrisoners)
+            prisonersFreed === totalPrisoners)
             {
                 missionComplete = true;
-                objectiveStatus.textContent =
-                    "Mission Complete! Crystals recovered and miners freed!";
-                objectiveStatus.style.background =
-                    "rgba(52, 180, 120, 0.92)";
+
                 interactionStatus.style.display = "none";
+
+                startSpaceshipTakeoff();
             }
             else
             {
@@ -2404,6 +2601,69 @@ function moveRobotSafely(robot, direction, distance)
     }
 }
 
+function collectHealthPickup()
+{
+    for(const crystal of healthPickups)
+    {
+        const distance =
+            player.position.distanceTo(crystal.position);
+
+        if(distance < 5)
+        {
+            if(playerHealth === maxHealth)
+            {
+                return false;
+            }
+
+            playerHealth =
+                Math.min(
+                    maxHealth,
+                    playerHealth + healthRestore
+                );
+
+            healthText.textContent =
+                "Health: " + playerHealth +
+                "/" + maxHealth;
+
+            healthBar.style.width =
+                (playerHealth / maxHealth * 100) + "%";
+
+            if(playerHealth > 60)
+            {
+                healthBar.style.background = "#39cc66";
+            }
+            else if(playerHealth > 30)
+            {
+                healthBar.style.background = "#e4bb39";
+            }
+            else
+            {
+                healthBar.style.background = "#e34b4b";
+            }
+
+            scene.remove(crystal);
+            healthPickups.splice(
+                healthPickups.indexOf(crystal),
+                1
+            );
+
+            if(collectSound.buffer)
+            {
+                if(collectSound.isPlaying)
+                {
+                    collectSound.stop();
+                }
+
+                collectSound.play();
+            }
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // ---------------------------------------------------
 // Player Damage
 // ---------------------------------------------------
@@ -2426,6 +2686,12 @@ function damagePlayer()
 
     playerHealth =
         Math.max(0, playerHealth - robotDamage);
+
+    damageOverlay.style.opacity = "1";
+
+    window.setTimeout(() => {
+        damageOverlay.style.opacity = "0";
+    }, 200);
 
     healthText.textContent =
         "Health: " + playerHealth + "/" + maxHealth;
@@ -2650,6 +2916,7 @@ function animate()
     );
 
     const delta = clock.getDelta();
+    updateSpaceshipTakeoff(delta);
     updateExplosions(delta);
     updateSunOrbit(delta);
     updatePrisoners(delta);
@@ -2761,6 +3028,14 @@ if(player && !gameOver && !missionComplete)
     crystal.position.y =
         1.5 + Math.sin(Date.now() * 0.003) * 0.3;
 });
+
+    healthPickups.forEach((crystal) => {
+
+        crystal.rotation.y += 0.02;
+
+        crystal.position.y =
+            1.5 + Math.sin(Date.now() * 0.003) * 0.3;
+    });
 
     if(player)
     {
