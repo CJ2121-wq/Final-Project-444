@@ -2346,28 +2346,50 @@ if(player)
     const oldPosition =
         player.position.clone();
 
-    if(keys["w"])
-    {
-        player.position.z -= playerSpeed;
-        player.rotation.y = Math.PI;
-    }
+    const movement =
+        new THREE.Vector3();
 
-    if(keys["s"])
-    {
-        player.position.z += playerSpeed;
-        player.rotation.y = 0;
-    }
+    const forward =
+        controls.target.clone().sub(camera.position);
 
-    if(keys["a"])
-    {
-        player.position.x -= playerSpeed;
-        player.rotation.y = -Math.PI / 2;
-    }
+    forward.y = 0;
 
-    if(keys["d"])
+    if(forward.lengthSq() > 0)
     {
-        player.position.x += playerSpeed;
-        player.rotation.y = Math.PI / 2;
+        forward.normalize();
+
+        const right =
+            new THREE.Vector3(-forward.z, 0, forward.x);
+
+        if(keys["w"])
+        {
+            movement.add(forward);
+        }
+
+        if(keys["s"])
+        {
+            movement.sub(forward);
+        }
+
+        if(keys["a"])
+        {
+            movement.sub(right);
+        }
+
+        if(keys["d"])
+        {
+            movement.add(right);
+        }
+
+        if(movement.lengthSq() > 0)
+        {
+            movement.normalize();
+
+            player.position.x += movement.x * playerSpeed;
+            player.position.z += movement.z * playerSpeed;
+            player.rotation.y =
+                Math.atan2(movement.x, movement.z);
+        }
     }
 
     // Map boundaries
@@ -2410,6 +2432,22 @@ if(player)
     crystal.position.y =
         1.5 + Math.sin(Date.now() * 0.003) * 0.3;
 });
+
+    if(player)
+    {
+        const playerTarget =
+            new THREE.Vector3(
+                player.position.x,
+                player.position.y + 2,
+                player.position.z
+            );
+
+        const cameraMovement =
+            playerTarget.clone().sub(controls.target);
+
+        camera.position.add(cameraMovement);
+        controls.target.copy(playerTarget);
+    }
 
     controls.update();
 
