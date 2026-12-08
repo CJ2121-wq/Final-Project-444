@@ -137,6 +137,9 @@ renderer.setSize(
 renderer.shadowMap.enabled =
     true;
 
+renderer.shadowMap.type =
+    THREE.PCFSoftShadowMap;
+
 document.body.appendChild(
     renderer.domElement
 );
@@ -629,10 +632,10 @@ function createPrisonPerimeter()
     gateBeam.position.set(0, 8.2, 108);
     scene.add(gateBeam);
 
-    createAssemblyTower(-108, -108);
-    createAssemblyTower(108, -108);
-    createAssemblyTower(-108, 108);
-    createAssemblyTower(108, 108);
+    createAssemblyTower(-108, -108, true);
+    createAssemblyTower(108, -108, true);
+    createAssemblyTower(-108, 108, true);
+    createAssemblyTower(108, 108, true);
 }
 
 function createStarField()
@@ -1104,7 +1107,14 @@ gltfLoader.load(
 // Robot Enemies
 // ---------------------------------------------------
 
-function createRobot(x, z, patrolCenter, patrolRadius, patrolPhase)
+function createRobot(
+    x,
+    z,
+    patrolCenter,
+    patrolRadius,
+    patrolPhase,
+    isTowerGuard = false
+)
 {
     gltfLoader.load(
         "./models/robot.glb",
@@ -1112,14 +1122,16 @@ function createRobot(x, z, patrolCenter, patrolRadius, patrolPhase)
         function(gltf)
         {
             const robot = gltf.scene;
+            const towerTop = 5.6;
 
             robot.position.set(
                 x,
-                0,
+                isTowerGuard ? towerTop : 0,
                 z
             );
 
             robot.scale.setScalar(3);
+            robot.userData.isTowerGuard = isTowerGuard;
             robot.userData.patrolCenter =
                 patrolCenter.clone();
             robot.userData.patrolRadius =
@@ -1130,22 +1142,47 @@ function createRobot(x, z, patrolCenter, patrolRadius, patrolPhase)
                 Date.now() * 0.001;
             robot.userData.lightDirection =
                 new THREE.Vector3(0, 0, 1);
-            robot.userData.searchlightAngle = 0.48;
+            robot.userData.searchlightAngle =
+                isTowerGuard ? 0.62 : 0.48;
 
             const searchlight = new THREE.SpotLight(
                 0xff5038,
-                200,
-                detectionRange,
+                isTowerGuard ? 1600 : 200,
+                isTowerGuard ? 180 : detectionRange,
                 robot.userData.searchlightAngle,
-                0.55,
+                isTowerGuard ? 0.4 : 0.55,
                 1.5
             );
 
             searchlight.position.set(0, 1.2, 0);
-            searchlight.target.position.set(x, 0.5, z + 1);
+            searchlight.target.position.set(
+                x,
+                0.5,
+                z + 1
+            );
+
+            searchlight.castShadow = true;
+            const shadowMapSize = isTowerGuard ? 512 : 256;
+            searchlight.shadow.mapSize.set(
+                shadowMapSize,
+                shadowMapSize
+            );
+            searchlight.shadow.camera.near = 0.5;
+            searchlight.shadow.camera.far = searchlight.distance;
+            searchlight.shadow.bias = -0.0001;
+            searchlight.shadow.normalBias = 0.02;
+
             robot.add(searchlight);
             scene.add(searchlight.target);
             robot.userData.searchlight = searchlight;
+
+            robot.traverse((child) => {
+                if(child.isMesh)
+                {
+                    child.castShadow = true;
+                    child.receiveShadow = true;
+                }
+            });
 
             scene.add(robot);
 
@@ -1173,7 +1210,7 @@ function createRobot(x, z, patrolCenter, patrolRadius, patrolPhase)
     );
 }
 
-function createAssemblyTower(x, z)
+function createAssemblyTower(x, z, hasGuard = false)
 {
     const tower =
         new THREE.Group();
@@ -1202,19 +1239,58 @@ function createAssemblyTower(x, z)
 
     mast.position.y = 3;
 
-    const beacon =
-        new THREE.Mesh(
-            new THREE.OctahedronGeometry(0.55),
-            new THREE.MeshStandardMaterial({
-                color: 0x55ccff,
-                emissive: 0x227799,
-                emissiveIntensity: 1.2
-            })
+    for(const part of [base, mast])
+    {
+        part.castShadow = true;
+        part.receiveShadow = true;
+    }
+
+    tower.add(base, mast);
+
+    if(hasGuard)
+    {
+        const platform =
+            new THREE.Mesh(
+                new THREE.CylinderGeometry(1.5, 1.7, 0.35, 8),
+                new THREE.MeshStandardMaterial({
+                    color: 0x667080,
+                    roughness: 0.65,
+                    metalness: 0.7
+                })
+            );
+
+        platform.position.y = 5.425;
+        platform.castShadow = true;
+        platform.receiveShadow = true;
+        tower.add(platform);
+
+        createRobot(
+            x,
+            z,
+            new THREE.Vector3(x, 0, z),
+            0,
+            Math.atan2(-z, -x),
+            true
         );
+    }
+    else
+    {
+        const beacon =
+            new THREE.Mesh(
+                new THREE.OctahedronGeometry(0.55),
+                new THREE.MeshStandardMaterial({
+                    color: 0x55ccff,
+                    emissive: 0x227799,
+                    emissiveIntensity: 1.2
+                })
+            );
 
-    beacon.position.y = 5.5;
+        beacon.position.y = 5.5;
+        beacon.castShadow = true;
+        beacon.receiveShadow = true;
+        tower.add(beacon);
+    }
 
-    tower.add(base, mast, beacon);
     tower.position.set(x, 0, z);
     scene.add(tower);
     terrainObstacles.push(tower);
@@ -1263,18 +1339,59 @@ const directionalLight =
         2
     );
 
-directionalLight.position.set(
-    5,
-    10,
-    5
-);
-
 directionalLight.castShadow =
     true;
+
+directionalLight.target.position.set(0, 0, 0);
+directionalLight.shadow.mapSize.set(1024, 1024);
+directionalLight.shadow.camera.left = -150;
+directionalLight.shadow.camera.right = 150;
+directionalLight.shadow.camera.top = 150;
+directionalLight.shadow.camera.bottom = -150;
+directionalLight.shadow.camera.near = 0.5;
+directionalLight.shadow.camera.far = 400;
+directionalLight.shadow.bias = -0.0001;
+directionalLight.shadow.normalBias = 0.02;
+directionalLight.shadow.camera.updateProjectionMatrix();
 
 scene.add(
     directionalLight
 );
+scene.add(directionalLight.target);
+
+const sunOrbitRadius = 180;
+const sunOrbitHeight = 160;
+const sunOrbitSpeed = 0.06;
+let sunOrbitAngle = 0;
+
+const sun =
+    new THREE.Mesh(
+        new THREE.SphereGeometry(8, 24, 16),
+        new THREE.MeshBasicMaterial({
+            color: 0xffe8a3,
+            toneMapped: false
+        })
+    );
+
+sun.castShadow = false;
+scene.add(sun);
+
+function updateSunOrbit(delta)
+{
+    sunOrbitAngle =
+        (sunOrbitAngle + delta * sunOrbitSpeed) %
+        (Math.PI * 2);
+
+    directionalLight.position.set(
+        Math.cos(sunOrbitAngle) * sunOrbitRadius,
+        sunOrbitHeight,
+        Math.sin(sunOrbitAngle) * sunOrbitRadius
+    );
+
+    sun.position.copy(directionalLight.position);
+}
+
+updateSunOrbit(0);
 
 // ---------------------------------------------------
 // Keyboard Controls
@@ -1729,7 +1846,7 @@ function checkCollision()
         obstacleBox.setFromCenterAndSize(
             new THREE.Vector3(
                 robot.position.x,
-                1,
+                robot.position.y + 1,
                 robot.position.z
             ),
             new THREE.Vector3(
@@ -1815,6 +1932,38 @@ function updateRobots()
 
         if(robot.userData.destroyed)
         {
+            robot.userData.searchlight.visible = false;
+            return;
+        }
+
+        if(robot.userData.isTowerGuard)
+        {
+            const angle =
+                Date.now() * 0.001 * 0.18 +
+                robot.userData.patrolPhase;
+            const lightDirection =
+                robot.userData.lightDirection.set(
+                    Math.cos(angle),
+                    0,
+                    Math.sin(angle)
+                );
+
+            robot.lookAt(
+                robot.position.x + lightDirection.x,
+                robot.position.y,
+                robot.position.z + lightDirection.z
+            );
+
+            robot.userData.searchlight.target.position.set(
+                robot.position.x +
+                    lightDirection.x *
+                    robot.userData.searchlight.distance,
+                0.5,
+                robot.position.z +
+                    lightDirection.z *
+                    robot.userData.searchlight.distance
+            );
+
             return;
         }
 
@@ -1957,6 +2106,7 @@ function animate()
     );
 
     const delta = clock.getDelta();
+    updateSunOrbit(delta);
     updatePrisoners(delta);
 
 robotMixers.forEach((mixer) => {
