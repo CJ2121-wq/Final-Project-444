@@ -11,6 +11,11 @@ import { GLTFLoader } from
 let spaceship;
 let spaceshipMixer;
 let spaceshipTakeoff = false;
+let spaceshipLaunching = false;
+let spaceshipEntryTime = 0;
+const playerEntryStart = new THREE.Vector3();
+const playerEntryTarget = new THREE.Vector3();
+const playerEntryScale = new THREE.Vector3();
 let spaceshipEngine;
 let spaceshipEngineLight;
 let takeoffTime = 0;
@@ -1774,6 +1779,17 @@ function startSpaceshipTakeoff()
     }
 
     spaceshipTakeoff = true;
+    spaceshipLaunching = false;
+    spaceshipEntryTime = 0;
+    playerEntryStart.copy(player.position);
+    playerEntryTarget.copy(spaceship.position);
+    playerEntryTarget.y = player.position.y;
+    playerEntryScale.copy(player.scale);
+}
+
+function beginSpaceshipLaunch()
+{
+    spaceshipLaunching = true;
     takeoffTime = 0;
 
     const startY = spaceship.position.y;
@@ -1848,6 +1864,32 @@ function updateSpaceshipTakeoff(delta)
         return;
     }
 
+    if(!spaceshipLaunching)
+    {
+        spaceshipEntryTime += delta;
+
+        const progress =
+            Math.min(spaceshipEntryTime / 1.5, 1);
+        const easedProgress =
+            progress * progress;
+
+        player.position.lerpVectors(
+            playerEntryStart,
+            playerEntryTarget,
+            easedProgress
+        );
+        player.scale.copy(playerEntryScale)
+            .multiplyScalar(1 - easedProgress);
+
+        if(progress >= 1)
+        {
+            player.visible = false;
+            beginSpaceshipLaunch();
+        }
+
+        return;
+    }
+
     takeoffTime += delta;
 
     if(spaceshipMixer)
@@ -1888,6 +1930,7 @@ function updateSpaceshipTakeoff(delta)
         spaceshipEngine.material.dispose();
 
         spaceshipTakeoff = false;
+        spaceshipLaunching = false;
 
         objectiveStatus.textContent =
             "MISSION COMPLETE! You escaped the planet " +
