@@ -15,6 +15,7 @@ const robots = [];
 const robotMixers = [];
 const robotActions = [];
 const explosions = [];
+const maxActiveExplosions = 4;
 
 const detectionRange = 24;
 const robotSpeed = 0.08;
@@ -1993,63 +1994,68 @@ function checkInteraction()
 
 function createExplosion(position)
 {
-    const explosion = new THREE.Group();
-
-    explosion.position.copy(position);
-    explosion.position.y += 1.5;
-
-    const particles = [];
-
-    for(let i = 0; i < 30; i++)
+    if(explosions.length >= maxActiveExplosions)
     {
-        const particle =
-            new THREE.Mesh(
-                new THREE.SphereGeometry(
-                    0.25,
-                    8,
-                    8
-                ),
-
-                new THREE.MeshBasicMaterial({
-                    color: Math.random() < 0.5
-                        ? 0xff6600
-                        : 0xffdd00,
-
-                    transparent: true,
-                    opacity: 1
-                })
-            );
-
-        const velocity =
-            new THREE.Vector3(
-                (Math.random() - 0.5) * 10,
-                Math.random() * 6,
-                (Math.random() - 0.5) * 10
-            );
-
-        explosion.add(particle);
-
-        particles.push({
-            mesh: particle,
-            velocity: velocity
-        });
+        const oldest = explosions.shift();
+        scene.remove(oldest.points);
+        oldest.geometry.dispose();
+        oldest.material.dispose();
     }
 
-    const light =
-        new THREE.PointLight(
-            0xff6600,
-            100,
-            15
+    const particleCount = 18;
+    const positions = new Float32Array(particleCount * 3);
+    const velocities = [];
+
+    for(let i = 0; i < particleCount; i++)
+    {
+        const offset = i * 3;
+        positions[offset] = 0;
+        positions[offset + 1] = 0;
+        positions[offset + 2] = 0;
+
+        velocities.push(
+            new THREE.Vector3(
+                (Math.random() - 0.5) * 8,
+                2 + Math.random() * 5,
+                (Math.random() - 0.5) * 8
+            )
         );
+    }
 
-    explosion.add(light);
+    const geometry =
+        new THREE.BufferGeometry();
 
-    scene.add(explosion);
+    geometry.setAttribute(
+        "position",
+        new THREE.BufferAttribute(positions, 3).setUsage(
+            THREE.DynamicDrawUsage
+        )
+    );
+
+    const material =
+        new THREE.PointsMaterial({
+            color: Math.random() < 0.5
+                ? 0xff6600
+                : 0xffdd00,
+            size: 0.8,
+            transparent: true,
+            opacity: 1,
+            depthWrite: false,
+            sizeAttenuation: true
+        });
+
+    const points =
+        new THREE.Points(geometry, material);
+
+    points.position.copy(position);
+    points.position.y += 1.5;
+    scene.add(points);
 
     explosions.push({
-        group: explosion,
-        particles: particles,
-        light: light,
+        points,
+        geometry,
+        material,
+        velocities,
         age: 0
     });
 }
@@ -2065,35 +2071,37 @@ function updateExplosions(delta)
         const remaining =
             Math.max(0, 1 - explosion.age);
 
-        explosion.particles.forEach((particle) => {
+        const positionAttribute =
+            explosion.geometry.attributes.position;
 
-            particle.mesh.position.addScaledVector(
-                particle.velocity,
-                delta
-            );
+        for(let particleIndex = 0;
+            particleIndex < explosion.velocities.length;
+            particleIndex++)
+        {
+            const velocity =
+                explosion.velocities[particleIndex];
 
-            particle.mesh.scale.setScalar(
-                remaining
-            );
+            velocity.y -= 8 * delta;
 
-            particle.mesh.material.opacity =
-                remaining;
-        });
+            const offset = particleIndex * 3;
 
-        explosion.light.intensity =
-            100 * remaining;
+            positionAttribute.array[offset] +=
+                velocity.x * delta;
+            positionAttribute.array[offset + 1] +=
+                velocity.y * delta;
+            positionAttribute.array[offset + 2] +=
+                velocity.z * delta;
+        }
 
-        // Remove explosion after one second
+        positionAttribute.needsUpdate = true;
+        explosion.material.opacity = remaining;
+        explosion.material.size = 0.8 * (0.5 + remaining * 0.5);
+
         if(explosion.age >= 1)
         {
-            scene.remove(explosion.group);
-
-            explosion.particles.forEach((particle) => {
-
-                particle.mesh.geometry.dispose();
-                particle.mesh.material.dispose();
-            });
-
+            scene.remove(explosion.points);
+            explosion.geometry.dispose();
+            explosion.material.dispose();
             explosions.splice(i, 1);
         }
     }
