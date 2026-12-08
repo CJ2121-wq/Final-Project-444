@@ -20,9 +20,16 @@ let spaceshipEngine;
 let spaceshipEngineLight;
 let takeoffTime = 0;
 let alien;
+let alienMixer;
 let alienStartTime;
+let playerMixer;
+let playerIdleAction;
+let playerWalkAction;
+let playerRunAction;
+let playerShootAction;
+let playerCurrentAction;
+let playerIsShooting = false;
 const robots = [];
-const robotMixers = [];
 const robotActions = [];
 const explosions = [];
 const maxActiveExplosions = 4;
@@ -34,6 +41,10 @@ const clock = new THREE.Clock();
 
 const playerBox = new THREE.Box3();
 const obstacleBox = new THREE.Box3();
+const robotCollisionBox = new THREE.Box3();
+const prisonerPathBox = new THREE.Box3();
+const prisonerPathCenter = new THREE.Vector3();
+const prisonerPathSize = new THREE.Vector3(1.6, 2, 1.6);
 
 const raycaster = new THREE.Raycaster();
 const rayInteractionObjects = [];
@@ -44,10 +55,21 @@ const healthRestore = 25;
 const bluePowerSources = [];
 const prisonKeys = [];
 const prisonCells = [];
+const prisonKeyLocations = [
+    { x: 45, z: 55 },
+    { x: -50, z: 45 },
+    { x: 54, z: -8 },
+    { x: 84, z: 25 },
+    { x: -86, z: 48 },
+    { x: 86, z: 48 }
+];
 const prisonCellLocations = [
     { x: -56, z: -48 },
     { x: 56, z: -44 },
-    { x: 6, z: 64 }
+    { x: -88, z: -60 },
+    { x: 88, z: -60 },
+    { x: -86, z: 86 },
+    { x: 86, z: 86 }
 ];
 
 let blueCharge = 20;
@@ -57,12 +79,13 @@ let lastBlueRecharge = 0;
 let crystalsCollected = 0;
 const totalCrystals = 5;
 let keysCollected = 0;
-const totalPrisonKeys = 3;
+const totalPrisonKeys = prisonKeyLocations.length;
 let prisonersFreed = 0;
-const totalPrisoners = 3;
+const totalPrisoners = prisonCellLocations.length;
 
 let missionComplete = false;
 let playerHealth = 100;
+let freeMapCameraEnabled = false;
 
 const maxHealth = 100;
 const robotDamage = 10;
@@ -89,6 +112,14 @@ const skybox =
 
 scene.background =
     skybox;
+
+    scene.fog =
+    new THREE.Fog(
+        0x191923,
+        180,
+        750
+    );
+
 
 // ---------------------------------------------------
 // Camera
@@ -121,6 +152,44 @@ const audioLoader = new THREE.AudioLoader();
 
 const backgroundMusic = new THREE.Audio(listener);
 const collectSound = new THREE.Audio(listener);
+let backgroundMusicEnabled = true;
+let pickupSoundsEnabled = true;
+let audioUnlocked = false;
+
+function updateBackgroundMusic()
+{
+    if(!backgroundMusicEnabled)
+    {
+        if(backgroundMusic.isPlaying)
+        {
+            backgroundMusic.stop();
+        }
+
+        return;
+    }
+
+    if(audioUnlocked &&
+        backgroundMusic.buffer &&
+        !backgroundMusic.isPlaying)
+    {
+        backgroundMusic.play();
+    }
+}
+
+function playPickupSound()
+{
+    if(!pickupSoundsEnabled || !collectSound.buffer)
+    {
+        return;
+    }
+
+    if(collectSound.isPlaying)
+    {
+        collectSound.stop();
+    }
+
+    collectSound.play();
+}
 
 audioLoader.load(
     "./audio/background.mp3",
@@ -130,6 +199,7 @@ audioLoader.load(
         backgroundMusic.setBuffer(buffer);
         backgroundMusic.setLoop(true);
         backgroundMusic.setVolume(0.3);
+        updateBackgroundMusic();
     }
 );
 
@@ -176,8 +246,8 @@ const alienDialogue =
 
 alienDialogue.textContent =
     "Alien: The robots forced us to mine these crystals. " +
-    "Find the prison keys, free the three miners, collect " +
-    "the energy crystals, and get back to your ship!";
+    "Find the prison keys, free all " + totalPrisoners +
+    " miners, collect the energy crystals, and get back to your ship!";
 
 Object.assign(alienDialogue.style, {
     position: "fixed",
@@ -220,15 +290,68 @@ controls.enableDamping =
 const gltfLoader =
     new GLTFLoader();
 
+const textureLoader =
+    new THREE.TextureLoader();
+
+const groundTexture =
+    textureLoader.load("./textures/ground.jpg");
+
+const groundNormal =
+    textureLoader.load("./textures/ground_normal.jpg");
+
+const groundRoughness =
+    textureLoader.load("./textures/ground_roughness.jpg");
+
+const rockTexture =
+    textureLoader.load("./textures/rock.jpg");
+
+const rockNormal =
+    textureLoader.load("./textures/rock_normal.jpg");
+
+const rockRoughness =
+    textureLoader.load("./textures/rock_roughness.jpg");
+
+const metalTexture =
+    textureLoader.load("./textures/metal.jpg");
+
+const craterTexture =
+    textureLoader.load("./textures/crater.jpg");
+
+groundTexture.colorSpace = THREE.SRGBColorSpace;
+rockTexture.colorSpace = THREE.SRGBColorSpace;
+metalTexture.colorSpace = THREE.SRGBColorSpace;
+craterTexture.colorSpace = THREE.SRGBColorSpace;
+
+// Ground texture settings
+
+const groundMaps = [
+    groundTexture,
+    groundNormal,
+    groundRoughness
+];
+
+groundMaps.forEach((texture) => {
+
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+
+    texture.repeat.set(140, 140);
+
+    texture.anisotropy =
+        renderer.capabilities.getMaxAnisotropy();
+});
+
 let player;
 const keys = {};
 const playerSpeed = 0.15;
+const playerRunSpeed = playerSpeed * 2;
 
 const objectiveStatus =
     document.createElement("div");
 
 objectiveStatus.textContent =
-    "Crystals 0/5 | Keys 0/3 | Miners freed 0/3 | E: interact";
+    "Crystals 0/5 | Keys 0/" + totalPrisonKeys +
+    " | Miners freed 0/" + totalPrisoners + " | E: interact";
 
 Object.assign(
     objectiveStatus.style,
@@ -257,8 +380,8 @@ function updateObjectiveStatus()
 {
     objectiveStatus.textContent =
         "Crystals " + crystalsCollected + "/5 | Keys " +
-        keysCollected + "/3 | Miners freed " +
-        prisonersFreed + "/3 | E: interact";
+        keysCollected + "/" + totalPrisonKeys + " | Miners freed " +
+        prisonersFreed + "/" + totalPrisoners + " | E: interact";
 
     if(crystalsCollected === totalCrystals &&
         prisonersFreed === totalPrisoners)
@@ -294,6 +417,281 @@ weaponStatus.textContent =
 document.body.appendChild(
     weaponStatus
 );
+
+const settingsControls =
+    document.createElement("div");
+
+Object.assign(settingsControls.style, {
+    position: "fixed",
+    top: "20px",
+    right: "20px",
+    zIndex: "11",
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+    padding: "10px 12px",
+    borderRadius: "6px",
+    background: "rgba(20, 24, 38, 0.88)",
+    color: "#ffffff",
+    fontFamily: "monospace",
+    fontSize: "14px"
+});
+
+const backgroundMusicToggle =
+    document.createElement("input");
+
+backgroundMusicToggle.type = "checkbox";
+backgroundMusicToggle.checked = backgroundMusicEnabled;
+backgroundMusicToggle.addEventListener("change", () => {
+    backgroundMusicEnabled = backgroundMusicToggle.checked;
+
+    if(backgroundMusicEnabled)
+    {
+        audioUnlocked = true;
+    }
+
+    updateBackgroundMusic();
+});
+
+const backgroundMusicLabel =
+    document.createElement("label");
+
+backgroundMusicLabel.style.cursor = "pointer";
+backgroundMusicLabel.append(
+    backgroundMusicToggle,
+    document.createTextNode(" Background music")
+);
+
+const pickupSoundsToggle =
+    document.createElement("input");
+
+pickupSoundsToggle.type = "checkbox";
+pickupSoundsToggle.checked = pickupSoundsEnabled;
+pickupSoundsToggle.addEventListener("change", () => {
+    pickupSoundsEnabled = pickupSoundsToggle.checked;
+
+    if(!pickupSoundsEnabled && collectSound.isPlaying)
+    {
+        collectSound.stop();
+    }
+});
+
+const pickupSoundsLabel =
+    document.createElement("label");
+
+pickupSoundsLabel.style.cursor = "pointer";
+pickupSoundsLabel.append(
+    pickupSoundsToggle,
+    document.createTextNode(" Pickup sounds")
+);
+
+const orbitControlsToggle =
+    document.createElement("input");
+
+orbitControlsToggle.type = "checkbox";
+orbitControlsToggle.checked = freeMapCameraEnabled;
+orbitControlsToggle.addEventListener("change", () => {
+    freeMapCameraEnabled = orbitControlsToggle.checked;
+
+    if(freeMapCameraEnabled)
+    {
+        controls.target.set(0, 0, 0);
+        camera.position.set(0, 200, 250);
+    }
+    else if(player)
+    {
+        controls.target.set(
+            player.position.x,
+            player.position.y + 2,
+            player.position.z
+        );
+        camera.position.set(
+            player.position.x,
+            player.position.y + 9,
+            player.position.z + 10
+        );
+    }
+    else
+    {
+        controls.target.set(0, 0, 0);
+        camera.position.set(58, 9, 68);
+    }
+
+    controls.update();
+});
+
+const orbitControlsLabel =
+    document.createElement("label");
+
+orbitControlsLabel.style.cursor = "pointer";
+orbitControlsLabel.append(
+    orbitControlsToggle,
+    document.createTextNode(" Free map camera")
+);
+
+settingsControls.append(
+    backgroundMusicLabel,
+    pickupSoundsLabel,
+    orbitControlsLabel
+);
+
+document.body.appendChild(settingsControls);
+
+const instructionsPanel =
+    document.createElement("aside");
+
+instructionsPanel.id = "instructions-panel";
+instructionsPanel.setAttribute("aria-label", "Game instructions");
+
+Object.assign(instructionsPanel.style, {
+    position: "fixed",
+    top: "100px",
+    left: "20px",
+    zIndex: "11",
+    boxSizing: "border-box",
+    width: "220px",
+    maxWidth: "calc(100vw - 40px)",
+    maxHeight: "calc(100vh - 170px)",
+    overflowY: "auto",
+    padding: "12px",
+    border: "1px solid #55ccff",
+    borderRadius: "10px",
+    background: "rgba(25, 30, 43, 0.94)",
+    boxShadow: "0 8px 24px rgba(0, 0, 0, 0.3)",
+    color: "#f2f6ff",
+    fontFamily: "monospace",
+    fontSize: "13px",
+    lineHeight: "1.45",
+    pointerEvents: "auto"
+});
+
+const instructionsTitle =
+    document.createElement("div");
+
+instructionsTitle.textContent = "SPACE EXPLORER";
+Object.assign(instructionsTitle.style, {
+    marginBottom: "9px",
+    color: "#ffffff",
+    fontSize: "14px",
+    fontWeight: "bold",
+    letterSpacing: "0.04em"
+});
+instructionsPanel.appendChild(instructionsTitle);
+
+function appendInstructionSection(title, entries)
+{
+    const section =
+        document.createElement("section");
+
+    Object.assign(section.style, {
+        marginTop: "9px",
+        paddingTop: "8px",
+        borderTop: "1px solid rgba(200, 220, 245, 0.2)"
+    });
+
+    const heading =
+        document.createElement("div");
+
+    heading.textContent = title;
+    Object.assign(heading.style, {
+        marginBottom: "4px",
+        color: "#ffffff",
+        fontWeight: "bold"
+    });
+    section.appendChild(heading);
+
+    for(const entry of entries)
+    {
+        const line =
+            document.createElement("div");
+
+        line.textContent = entry.text;
+
+        if(entry.color)
+        {
+            line.style.color = entry.color;
+        }
+
+        section.appendChild(line);
+    }
+
+    instructionsPanel.appendChild(section);
+}
+
+appendInstructionSection("Controls", [
+    { text: "WASD - Move" },
+    { text: "Hold Shift - Run" },
+    { text: "Mouse drag - Rotate camera" },
+    { text: "Scroll - Zoom" },
+    { text: "E - Interact / collect" },
+    { text: "F / Space - Fire laser" },
+    { text: "H - Toggle instructions" }
+]);
+
+appendInstructionSection("Crystal Types", [
+    { text: "Yellow - Spaceship energy", color: "#ffdf4d" },
+    { text: "Blue - Laser charge", color: "#70d9ff" },
+    { text: "Green - Restore health", color: "#45f28b" }
+]);
+
+appendInstructionSection("Mission", [
+    { text: "Collect " + totalCrystals + " yellow crystals." },
+    { text: "Find " + totalPrisonKeys + " prison keys." },
+    { text: "Rescue all " + totalPrisoners + " miners." },
+    { text: "Return to your spaceship." }
+]);
+
+document.body.appendChild(instructionsPanel);
+
+const instructionsToggleButton =
+    document.createElement("button");
+
+instructionsToggleButton.type = "button";
+instructionsToggleButton.setAttribute(
+    "aria-controls",
+    instructionsPanel.id
+);
+instructionsToggleButton.setAttribute("aria-expanded", "true");
+
+let instructionsVisible = true;
+
+function setInstructionsVisible(visible)
+{
+    instructionsVisible = visible;
+    instructionsPanel.style.display =
+        instructionsVisible ? "block" : "none";
+    instructionsToggleButton.textContent =
+        instructionsVisible
+            ? "Hide instructions (H)"
+            : "Show instructions (H)";
+    instructionsToggleButton.setAttribute(
+        "aria-expanded",
+        String(instructionsVisible)
+    );
+}
+
+Object.assign(instructionsToggleButton.style, {
+    position: "fixed",
+    left: "20px",
+    bottom: "20px",
+    zIndex: "12",
+    padding: "9px 12px",
+    border: "1px solid rgba(130, 155, 190, 0.55)",
+    borderRadius: "20px",
+    background: "rgba(25, 30, 43, 0.94)",
+    color: "#f2f6ff",
+    fontFamily: "monospace",
+    fontSize: "12px",
+    fontWeight: "bold",
+    cursor: "pointer"
+});
+
+instructionsToggleButton.addEventListener("click", () => {
+    setInstructionsVisible(!instructionsVisible);
+});
+
+document.body.appendChild(instructionsToggleButton);
+setInstructionsVisible(true);
 
 // ---------------------------------------------------
 // Player Health UI
@@ -397,18 +795,46 @@ document.body.appendChild(
 // Basic Planet Ground
 // ---------------------------------------------------
 
+const craterFeatures = [];
+
 const ground =
     new THREE.Mesh(
         new THREE.PlaneGeometry(
+            280,
+            280,
             280,
             280
         ),
 
         new THREE.MeshStandardMaterial({
-            color: 0x555566,
-            roughness: 0.9
+            map: groundTexture,
+
+            normalMap: groundNormal,
+
+            normalScale:
+                new THREE.Vector2(1.2, 1.2),
+
+            roughnessMap: groundRoughness,
+
+            color: 0xdddddd,
+
+            roughness: 1,
+
+            metalness: 0,
+
+            vertexColors: true
         })
     );
+
+ground.geometry.setAttribute(
+    "color",
+    new THREE.Float32BufferAttribute(
+        new Float32Array(
+            ground.geometry.attributes.position.count * 3
+        ).fill(1),
+        3
+    )
+);
 
 ground.rotation.x =
     -Math.PI / 2;
@@ -427,135 +853,160 @@ scene.add(
 // Large rocks
 const rockMaterial =
     new THREE.MeshStandardMaterial({
-        color: 0x3d3d4f,
-        roughness: 1
+        map: rockTexture,
+
+        normalMap: rockNormal,
+
+        normalScale:
+            new THREE.Vector2(1.5, 1.5),
+
+        roughnessMap: rockRoughness,
+
+        color: 0x777788,
+
+        roughness: 1,
+
+        metalness: 0,
+
+        flatShading: true
     });
 
 const terrainObstacles = [];
+const terrainObstacleBounds = new Map();
+const terrainRockColliders = new Map();
 
-// Craters
-const craterMaterial =
-    new THREE.MeshStandardMaterial({
-        color: 0x2b2b38,
-        roughness: 1
-    });
+craterFeatures.push({
+    x: 10,
+    z: 12,
+    radius: 5.5,
+    depth: 3.2,
+    seed: 0.4
+});
 
-const crater1 =
-    new THREE.Mesh(
-        new THREE.TorusGeometry(
-            2,
-            0.35,
-            12,
-            32
-        ),
-        craterMaterial
-    );
+craterFeatures.push({
+    x: -14,
+    z: 10,
+    radius: 4.5,
+    depth: 2.6,
+    seed: 1.7
+});
 
-crater1.rotation.x =
-    Math.PI / 2;
+function deformGroundForCraters()
+{
+    const positions =
+        ground.geometry.attributes.position;
+    const colors =
+        ground.geometry.attributes.color;
 
-crater1.position.set(
-    10,
-    0.08,
-    12
-);
+    for(let vertexIndex = 0; vertexIndex < positions.count; vertexIndex++)
+    {
+        const x = positions.getX(vertexIndex);
+        const z = -positions.getY(vertexIndex);
+        let height = positions.getZ(vertexIndex);
+        let darkness = 0;
 
-scene.add(
-    crater1
-);
+        for(const crater of craterFeatures)
+        {
+            const offsetX = x - crater.x;
+            const offsetZ = z - crater.z;
+            const distance =
+                Math.hypot(offsetX, offsetZ);
+            const angle =
+                Math.atan2(offsetZ, offsetX);
+            const edgeVariation =
+                1 +
+                Math.sin(angle * 5 + crater.seed) * 0.07 +
+                Math.sin(angle * 9 - crater.seed) * 0.04;
+            const craterProgress =
+                distance / (crater.radius * edgeVariation);
 
+            if(craterProgress >= 1)
+            {
+                continue;
+            }
 
-const crater2 =
-    new THREE.Mesh(
-        new THREE.TorusGeometry(
-            1.4,
-            0.25,
-            12,
-            32
-        ),
-        craterMaterial
-    );
+            const bowl =
+                -crater.depth *
+                Math.pow(1 - craterProgress * craterProgress, 2);
+            const rimProgress =
+                (craterProgress - 0.87) / 0.13;
+            const rim =
+                crater.depth * 0.16 *
+                (1 + Math.sin(angle * 7 + crater.seed) * 0.25) *
+                Math.exp(-rimProgress * rimProgress / 2);
 
-crater2.rotation.x =
-    Math.PI / 2;
+            height += bowl + rim;
+            darkness =
+                Math.max(
+                    darkness,
+                    0.94 * Math.pow(1 - craterProgress, 0.4)
+                );
+        }
 
-crater2.position.set(
-    -14,
-    0.08,
-    10
-);
+        positions.setZ(vertexIndex, height);
+        colors.setXYZ(
+            vertexIndex,
+            1 - darkness * 0.72,
+            1 - darkness * 0.84,
+            1 - darkness * 0.92
+        );
+    }
 
-scene.add(
-    crater2
-);
+    positions.needsUpdate = true;
+    colors.needsUpdate = true;
+    ground.geometry.computeVertexNormals();
+    ground.geometry.computeBoundingSphere();
+}
 
 
 // Alien crystal formations
 const crystalMaterial =
     new THREE.MeshStandardMaterial({
         color: 0x55ccff,
-        emissive: 0x113344,
-        roughness: 0.4
+        emissive: 0x2299ff,
+        emissiveIntensity: 0.8,
+        roughness: 0.3
     });
 
-const crystal1 =
-    new THREE.Mesh(
-        new THREE.OctahedronGeometry(
-            0.8
-        ),
-        crystalMaterial
-    );
+function createBluePowerSource(
+    x,
+    z,
+    rotation = 0,
+    scaleX = 0.8,
+    scaleZ = 0.8,
+    floatPhase = 0
+)
+{
+    const crystal =
+        new THREE.Mesh(
+            new THREE.OctahedronGeometry(0.8),
+            crystalMaterial
+        );
 
-crystal1.position.set(
-    -6,
-    1,
-    6
-);
+    crystal.position.set(x, 1.5, z);
+    crystal.scale.set(scaleX, 2, scaleZ);
+    crystal.rotation.y = rotation;
+    crystal.userData.floatPhase = floatPhase;
 
-crystal1.scale.set(
-    0.7,
-    2,
-    0.7
-);
+    scene.add(crystal);
+    bluePowerSources.push(crystal);
+}
 
-terrainObstacles.push(crystal1);
-bluePowerSources.push(crystal1);
-scene.add(
-    crystal1
-);
-
-
-const crystal2 =
-    new THREE.Mesh(
-        new THREE.OctahedronGeometry(
-            0.7
-        ),
-        crystalMaterial
-    );
-
-crystal2.position.set(
-    6,
-    0.9,
-    -10
-);
-
-crystal2.scale.set(
-    0.6,
-    1.8,
-    0.6
-);
-
-terrainObstacles.push(crystal2);
-bluePowerSources.push(crystal2);
-scene.add(
-    crystal2
-);
+createBluePowerSource(-6, 6);
+createBluePowerSource(6, -10);
 
 // ---------------------------------------------------
 // Procedural Alien Terrain
 // ---------------------------------------------------
 
 let terrainSeed = 444;
+const robotPatrolRockRelocations = new Map([
+    [0, { x: -58, z: 32 }],
+    [6, { x: -84, z: 32 }],
+    [9, { x: 68, z: -2 }],
+    [22, { x: 80, z: -36 }],
+    [42, { x: 48, z: -24 }]
+]);
 
 function randomTerrain()
 {
@@ -578,13 +1029,22 @@ function createRockField(count)
     {
         const angle = randomTerrain() * Math.PI * 2;
         const radius = 24 + randomTerrain() * 76;
-        const x = Math.cos(angle) * radius;
-        const z = Math.sin(angle) * radius;
+        let x = Math.cos(angle) * radius;
+        let z = Math.sin(angle) * radius;
 
         if(isPrisonYard(x, z))
         {
             i--;
             continue;
+        }
+
+        const patrolRelocation =
+            robotPatrolRockRelocations.get(i);
+
+        if(patrolRelocation)
+        {
+            x = patrolRelocation.x;
+            z = patrolRelocation.z;
         }
 
         const rock = new THREE.Mesh(
@@ -612,6 +1072,7 @@ function createRockField(count)
             randomTerrain() * Math.PI,
             randomTerrain()
         );
+        rock.userData.robotCollisionShape = "rock";
 
         rock.castShadow = true;
         rock.receiveShadow = true;
@@ -636,29 +1097,20 @@ function createCrystalField(count)
             continue;
         }
 
-        const crystal = new THREE.Mesh(
-            new THREE.OctahedronGeometry(
-                0.45 + randomTerrain() * 0.35
-            ),
-            crystalMaterial
-        );
+        const floatPhase =
+            height + randomTerrain() * Math.PI * 2;
+        const scaleX = 0.72 + randomTerrain() * 0.16;
+        const scaleZ = 0.72 + randomTerrain() * 0.16;
+        const rotation = randomTerrain() * Math.PI;
 
-        crystal.position.set(
+        createBluePowerSource(
             x,
-            height * 0.45,
-            z
+            z,
+            rotation,
+            scaleX,
+            scaleZ,
+            floatPhase
         );
-
-        crystal.scale.set(
-            0.55 + randomTerrain() * 0.5,
-            height,
-            0.55 + randomTerrain() * 0.5
-        );
-
-        crystal.rotation.y = randomTerrain() * Math.PI;
-        terrainObstacles.push(crystal);
-        bluePowerSources.push(crystal);
-        scene.add(crystal);
     }
 }
 
@@ -669,33 +1121,28 @@ function createDistantCraters(count)
         const angle = randomTerrain() * Math.PI * 2;
         const radius = 68 + randomTerrain() * 37;
         const size = 2 + randomTerrain() * 4;
-        const crater = new THREE.Mesh(
-            new THREE.TorusGeometry(
-                size,
-                0.18 + randomTerrain() * 0.32,
-                10,
-                32
-            ),
-            craterMaterial
-        );
+        const seed =
+            randomTerrain() + randomTerrain();
+        const x = Math.cos(angle) * radius;
+        const z = Math.sin(angle) * radius;
 
-        crater.rotation.x = Math.PI / 2;
-        crater.rotation.z = randomTerrain() * 0.2;
-        crater.position.set(
-            Math.cos(angle) * radius,
-            0.06,
-            Math.sin(angle) * radius
-        );
-        scene.add(crater);
+        craterFeatures.push({
+            x,
+            z,
+            radius: size + 2.5,
+            depth: 2.2 + size * 0.25,
+            seed
+        });
     }
 }
 
 function createPrisonPerimeter()
 {
     const wallMaterial = new THREE.MeshStandardMaterial({
-        color: 0x697681,
-        roughness: 0.48,
-        metalness: 0.82
+         map: metalTexture,
+        color: 0xaaaaaa,
+        roughness: 0.65,
+        metalness: 0.5
     });
 
     function addWall(x, z, alongX)
@@ -782,6 +1229,7 @@ function createStarField()
     scene.add(new THREE.Points(
         starGeometry,
         new THREE.PointsMaterial({
+            fog: false,
             color: 0xdde6ff,
             size: 1.4,
             sizeAttenuation: true,
@@ -794,20 +1242,241 @@ function createStarField()
 createRockField(45);
 createCrystalField(28);
 createDistantCraters(10);
+deformGroundForCraters();
 createPrisonPerimeter();
 createStarField();
 
 // ---------------------------------------------------
+// Mining Equipment
+// ---------------------------------------------------
+
+const miningEquipmentMaterial =
+    new THREE.MeshStandardMaterial({
+        map: metalTexture,
+        color: 0x778899,
+        roughness: 0.7,
+        metalness: 0.4
+    });
+
+const drillBodyMaterial =
+    new THREE.MeshStandardMaterial({
+        color: 0x596a78,
+        metalness: 0.85,
+        roughness: 0.32
+    });
+
+const drillFlightMaterial =
+    new THREE.MeshStandardMaterial({
+        color: 0xb7c7d4,
+        metalness: 0.9,
+        roughness: 0.24
+    });
+
+function createMiningDrill(x, z)
+{
+    const machine = new THREE.Group();
+
+    const base =
+        new THREE.Mesh(
+            new THREE.BoxGeometry(5, 1, 4),
+            miningEquipmentMaterial
+        );
+
+    base.position.y = 0.5;
+
+    const support =
+        new THREE.Mesh(
+            new THREE.BoxGeometry(1, 6, 1),
+            miningEquipmentMaterial
+        );
+
+    support.position.set(-1.5, 3, 0);
+
+    const arm =
+        new THREE.Mesh(
+            new THREE.BoxGeometry(4, 0.8, 1),
+            miningEquipmentMaterial
+        );
+
+    arm.position.set(0, 6, 0);
+
+    const drillMotor =
+        new THREE.Mesh(
+            new THREE.CylinderGeometry(0.75, 0.55, 0.6, 12),
+            drillBodyMaterial
+        );
+
+    drillMotor.position.set(1.5, 5.55, 0);
+
+    const drillShaft =
+        new THREE.Mesh(
+            new THREE.CylinderGeometry(0.38, 0.38, 3.1, 12),
+            drillBodyMaterial
+        );
+
+    drillShaft.position.set(1.5, 3.7, 0);
+
+    const drillPoint =
+        new THREE.Mesh(
+            new THREE.ConeGeometry(0.68, 1.3, 12),
+            drillFlightMaterial
+        );
+
+    drillPoint.rotation.x = Math.PI;
+    drillPoint.position.set(1.5, 1.5, 0);
+
+    const helixPoints = [];
+    const helixTurns = 3.5;
+    const helixSegments = 112;
+
+    for(let i = 0; i <= helixSegments; i++)
+    {
+        const progress = i / helixSegments;
+        const angle = progress * helixTurns * Math.PI * 2;
+        const y = 5.15 - progress * 2.9;
+
+        helixPoints.push(
+            new THREE.Vector3(
+                1.5 + Math.cos(angle) * 0.72,
+                y,
+                Math.sin(angle) * 0.72
+            )
+        );
+    }
+
+    const drillFlight =
+        new THREE.Mesh(
+            new THREE.TubeGeometry(
+                new THREE.CatmullRomCurve3(helixPoints),
+                helixSegments,
+                0.14,
+                8,
+                false
+            ),
+            drillFlightMaterial
+        );
+
+    machine.add(
+        base,
+        support,
+        arm,
+        drillMotor,
+        drillShaft,
+        drillPoint,
+        drillFlight
+    );
+    machine.position.set(x, 0, z);
+
+    machine.traverse((child) => {
+
+        if(child.isMesh)
+        {
+            child.castShadow = true;
+            child.receiveShadow = true;
+        }
+    });
+
+    scene.add(machine);
+    terrainObstacles.push(machine);
+}
+
+createMiningDrill(-25, -55);
+createMiningDrill(25, -55);
+createMiningDrill(-40, 20);
+
+// ---------------------------------------------------
 // Background Planet
 // ---------------------------------------------------
+
+function createGasGiantTexture()
+{
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024;
+    canvas.height = 512;
+
+    const context = canvas.getContext("2d");
+    const atmosphere = context.createLinearGradient(
+        0,
+        0,
+        0,
+        canvas.height
+    );
+
+    atmosphere.addColorStop(0, "#55436f");
+    atmosphere.addColorStop(0.16, "#9a7d9f");
+    atmosphere.addColorStop(0.28, "#d0aebe");
+    atmosphere.addColorStop(0.39, "#796287");
+    atmosphere.addColorStop(0.53, "#c8a0b1");
+    atmosphere.addColorStop(0.66, "#655174");
+    atmosphere.addColorStop(0.8, "#c9aec3");
+    atmosphere.addColorStop(0.91, "#806b96");
+    atmosphere.addColorStop(1, "#4d3e67");
+
+    context.fillStyle = atmosphere;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+
+    for(let band = 0; band < 34; band++)
+    {
+        const baseY = band * canvas.height / 34;
+        const wave = band * 0.71;
+
+        context.beginPath();
+
+        for(let x = 0; x <= canvas.width; x += 16)
+        {
+            const phase = x / canvas.width * Math.PI * 2;
+            const y =
+                baseY +
+                Math.sin(phase * 3 + wave) * 5 +
+                Math.sin(phase * 7 - wave) * 2;
+
+            if(x === 0)
+            {
+                context.moveTo(x, y);
+            }
+            else
+            {
+                context.lineTo(x, y);
+            }
+        }
+
+        context.strokeStyle =
+            band % 2 === 0
+                ? "rgba(255, 230, 245, 0.2)"
+                : "rgba(39, 25, 58, 0.22)";
+        context.lineWidth = 3 + band % 4 * 2;
+        context.stroke();
+    }
+
+    context.save();
+    context.translate(315, 248);
+    context.rotate(-0.08);
+    context.fillStyle = "rgba(75, 43, 82, 0.45)";
+    context.beginPath();
+    context.ellipse(0, 0, 82, 28, 0, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = "rgba(244, 194, 205, 0.65)";
+    context.lineWidth = 8;
+    context.beginPath();
+    context.ellipse(-4, -2, 63, 17, 0, 0.15, Math.PI * 1.8);
+    context.stroke();
+    context.restore();
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+}
+
+const planetTexture = createGasGiantTexture();
 
 const planet =
     new THREE.Mesh(
         new THREE.SphereGeometry(45, 48, 48),
 
         new THREE.MeshStandardMaterial({
-            color: 0x8974bd,
-            emissive: 0x302040,
+            fog: false,
+            map: planetTexture,
+            emissive: 0x140d20,
             roughness: 0.8
         })
     );
@@ -831,6 +1500,7 @@ const planetRings =
         ),
 
         new THREE.MeshBasicMaterial({
+            fog: false,
             color: 0xc2a5df,
             side: THREE.DoubleSide,
             transparent: true,
@@ -855,7 +1525,9 @@ const moon =
         new THREE.SphereGeometry(18, 32, 32),
 
         new THREE.MeshStandardMaterial({
-            color: 0xaaaabb,
+            fog: false,
+            map: craterTexture,
+            color: 0xd4d3e0,
             emissive: 0x222233,
             roughness: 1
         })
@@ -961,9 +1633,10 @@ const prisonKeyMaterial =
 
 const cellMaterial =
     new THREE.MeshStandardMaterial({
-        color: 0x778391,
-        metalness: 0.8,
-        roughness: 0.45
+        map: metalTexture,
+        color: 0xaaaaaa,
+        metalness: 0.5,
+        roughness: 0.65
     });
 
 function createPrisonKey(x, z)
@@ -1085,9 +1758,34 @@ function createPrisonCell(x, z)
         group,
         door,
         prisoner: null,
+        prisonerAnimations: [],
+        prisonerMixer: null,
+        prisonerRunAction: null,
         freed: false,
-        escaped: false
+        escaped: false,
+        escapeStarted: false,
+        escapePath: [],
+        escapeWaypointIndex: 0
     };
+
+    // Prison cell warning light
+
+const warningLight =
+    new THREE.Mesh(
+        new THREE.SphereGeometry(0.3, 16, 16),
+
+        new THREE.MeshStandardMaterial({
+            color: 0xff3333,
+            emissive: 0xff0000,
+            emissiveIntensity: 2
+        })
+    );
+
+warningLight.position.set(0, 4.3, 2.6);
+
+group.add(warningLight);
+
+cell.warningLight = warningLight;
 
     lock.userData.interactionType = "door";
     lock.userData.cell = cell;
@@ -1106,6 +1804,12 @@ function createPrisonCell(x, z)
             prisoner.position.set(0, 0, -0.7);
             group.add(prisoner);
             cell.prisoner = prisoner;
+            cell.prisonerAnimations = gltf.animations;
+
+            if(cell.freed)
+            {
+                startPrisonerEscape(cell);
+            }
         },
         undefined,
         function(error)
@@ -1118,9 +1822,9 @@ function createPrisonCell(x, z)
     );
 }
 
-createPrisonKey(45, 55);
-createPrisonKey(-50, 45);
-createPrisonKey(54, -8);
+prisonKeyLocations.forEach((location) => {
+    createPrisonKey(location.x, location.z);
+});
 
 prisonCellLocations.forEach((location) => {
     createPrisonCell(location.x, location.z);
@@ -1174,6 +1878,11 @@ gltfLoader.load(
                     }
                 }
 
+                if(!blocked && playerBoxIntersectsCrater())
+                {
+                    blocked = true;
+                }
+
                 if(!blocked)
                 {
                     spawnPosition = candidate;
@@ -1188,12 +1897,15 @@ gltfLoader.load(
         player.rotation.y =
             Math.PI;
 
-        controls.target.copy(player.position);
-        camera.position.set(
-            player.position.x,
-            9,
-            player.position.z + 10
-        );
+        if(!freeMapCameraEnabled)
+        {
+            controls.target.copy(player.position);
+            camera.position.set(
+                player.position.x,
+                player.position.y + 9,
+                player.position.z + 10
+            );
+        }
 
         player.traverse((child) => {
             if(child.isMesh)
@@ -1204,6 +1916,87 @@ gltfLoader.load(
         });
 
         scene.add(player);
+
+        const idleAnimation =
+            gltf.animations.find((animation) =>
+                /(^|[|_])idle$/i.test(animation.name)
+            ) || gltf.animations.find((animation) =>
+                /idle/i.test(animation.name)
+            );
+        const walkAnimation =
+            gltf.animations.find((animation) =>
+                /walk/i.test(animation.name)
+            );
+        const runAnimation =
+            gltf.animations.find((animation) =>
+                /(^|[|_])run$/i.test(animation.name)
+            );
+        const shootAnimation =
+            gltf.animations.find((animation) =>
+                /shoot/i.test(animation.name)
+            );
+
+        if(idleAnimation || walkAnimation || runAnimation || shootAnimation)
+        {
+            playerMixer =
+                new THREE.AnimationMixer(player);
+
+            if(idleAnimation)
+            {
+                playerIdleAction =
+                    playerMixer.clipAction(idleAnimation);
+                playerIdleAction.setLoop(
+                    THREE.LoopRepeat,
+                    Infinity
+                );
+            }
+
+            if(walkAnimation || runAnimation)
+            {
+                playerWalkAction =
+                    playerMixer.clipAction(
+                        walkAnimation || runAnimation
+                    );
+                playerWalkAction.setLoop(
+                    THREE.LoopRepeat,
+                    Infinity
+                );
+            }
+
+            if(runAnimation)
+            {
+                playerRunAction =
+                    playerMixer.clipAction(runAnimation);
+                playerRunAction.setLoop(
+                    THREE.LoopRepeat,
+                    Infinity
+                );
+            }
+
+            if(shootAnimation)
+            {
+                playerShootAction =
+                    playerMixer.clipAction(shootAnimation);
+                playerShootAction.setLoop(
+                    THREE.LoopOnce,
+                    1
+                );
+                playerShootAction.clampWhenFinished = true;
+
+                playerMixer.addEventListener("finished", (event) => {
+                    if(event.action === playerShootAction)
+                    {
+                        playerIsShooting = false;
+                    }
+                });
+            }
+
+            playerCurrentAction =
+                playerIdleAction || playerWalkAction;
+            playerCurrentAction?.play();
+        }
+
+        faceAlienTowardPlayer();
     }
 );
 
@@ -1225,7 +2018,7 @@ gltfLoader.load(
         );
 
         spaceship.scale.setScalar(
-            0.5
+            0.7
         );
 
         spaceship.userData.interactionType = "spaceship";
@@ -1249,21 +2042,113 @@ gltfLoader.load(
         alien.position.set(
             -3,
             0,
-            124
+            121
         );
 
         alien.scale.setScalar(2);
 
-        alien.rotation.y =
-            -Math.PI / 2;
-
         scene.add(alien);
 
-        alienStartTime = Date.now();
+        const idleAnimation =
+            gltf.animations.find((animation) =>
+                /idle/i.test(animation.name)
+            ) || gltf.animations[0];
 
-        alienDialogue.style.display = "block";
+        if(idleAnimation)
+        {
+            alienMixer =
+                new THREE.AnimationMixer(alien);
+
+            alienMixer.clipAction(idleAnimation).play();
+        }
+
+        faceAlienTowardPlayer();
     }
 );
+
+function faceAlienTowardPlayer()
+{
+    if(alien && player)
+    {
+        alien.rotation.y =
+            Math.atan2(
+                player.position.x - alien.position.x,
+                player.position.z - alien.position.z
+            );
+    }
+}
+
+renderer.domElement.addEventListener(
+    "click",
+    (event) => {
+        if(!alien)
+        {
+            return;
+        }
+
+        const pointer =
+            new THREE.Vector2(
+                (event.clientX / window.innerWidth) * 2 - 1,
+                -(event.clientY / window.innerHeight) * 2 + 1
+            );
+
+        raycaster.setFromCamera(pointer, camera);
+
+        if(raycaster.intersectObject(alien, true).length > 0)
+        {
+            alienStartTime = Date.now();
+            alienDialogue.style.display = "block";
+        }
+    }
+);
+
+function updatePlayerAnimation(isMoving, isRunning)
+{
+    if(playerIsShooting)
+    {
+        return;
+    }
+
+    const nextAction =
+        isMoving && isRunning && playerRunAction
+            ? playerRunAction
+            : isMoving && playerWalkAction
+                ? playerWalkAction
+                : playerIdleAction;
+
+    if(!nextAction || nextAction === playerCurrentAction)
+    {
+        return;
+    }
+
+    if(playerCurrentAction)
+    {
+        playerCurrentAction.fadeOut(0.2);
+    }
+
+    nextAction.reset().fadeIn(0.2).play();
+    playerCurrentAction = nextAction;
+}
+
+function playPlayerShootAnimation()
+{
+    if(!playerShootAction)
+    {
+        return;
+    }
+
+    playerIsShooting = true;
+
+    if(playerCurrentAction &&
+        playerCurrentAction !== playerShootAction)
+    {
+        playerCurrentAction.fadeOut(0.08);
+    }
+
+    playerShootAction.stop();
+    playerShootAction.reset().fadeIn(0.05).play();
+    playerCurrentAction = playerShootAction;
+}
 
 // ---------------------------------------------------
 // Robot Enemies
@@ -1279,7 +2164,9 @@ function createRobot(
 )
 {
     gltfLoader.load(
-        "./models/robot.glb",
+        isTowerGuard
+            ? "./models/robot2.glb"
+            : "./models/robot.glb",
 
         function(gltf)
         {
@@ -1300,6 +2187,7 @@ function createRobot(
                 patrolRadius;
             robot.userData.patrolPhase =
                 patrolPhase;
+            robot.userData.nextShotTime = 0;
             robot.userData.patrolStartTime =
                 Date.now() * 0.001;
             robot.userData.lightDirection =
@@ -1309,8 +2197,8 @@ function createRobot(
 
             const searchlight = new THREE.SpotLight(
                 0xff5038,
-                isTowerGuard ? 1600 : 200,
-                isTowerGuard ? 180 : detectionRange,
+                isTowerGuard ? 2400 : 1000,
+                isTowerGuard ? 60 : detectionRange,
                 robot.userData.searchlightAngle,
                 isTowerGuard ? 0.4 : 0.55,
                 1.5
@@ -1323,7 +2211,7 @@ function createRobot(
                 z + 1
             );
 
-            searchlight.castShadow = true;
+            searchlight.castShadow = isTowerGuard;
             const shadowMapSize = isTowerGuard ? 512 : 256;
             searchlight.shadow.mapSize.set(
                 shadowMapSize,
@@ -1355,7 +2243,7 @@ function createRobot(
             const mixer =
                 new THREE.AnimationMixer(robot);
 
-            robotMixers.push(mixer);
+            robot.userData.mixer = mixer;
 
             if(gltf.animations.length > 0)
             {
@@ -1459,6 +2347,7 @@ function createAssemblyTower(x, z, hasGuard = false)
             new THREE.Mesh(
                 new THREE.CylinderGeometry(2.5, 2.8, 0.45, 8),
                 new THREE.MeshStandardMaterial({
+                    map: metalTexture,
                     color: 0x667080,
                     roughness: 0.65,
                     metalness: 0.7
@@ -1507,6 +2396,8 @@ for(let i = 0; i < 6; i++)
     createAssemblyTower(-60 + i * 24, -76);
 }
 
+cacheTerrainObstacleBounds();
+
 prisonCellLocations.forEach((location) => {
     for(let patrolIndex = 0; patrolIndex < 3; patrolIndex++)
     {
@@ -1514,6 +2405,24 @@ prisonCellLocations.forEach((location) => {
             patrolIndex * Math.PI * 2 / 3;
         const patrolRadius =
             8 + patrolIndex * 3;
+
+        createRobot(
+            location.x + Math.cos(patrolPhase) * patrolRadius,
+            location.z + Math.sin(patrolPhase) * patrolRadius,
+            new THREE.Vector3(location.x, 0, location.z),
+            patrolRadius,
+            patrolPhase
+        );
+    }
+});
+
+prisonKeyLocations.forEach((location) => {
+    for(let patrolIndex = 0; patrolIndex < 2; patrolIndex++)
+    {
+        const patrolPhase =
+            patrolIndex * Math.PI;
+        const patrolRadius =
+            5 + patrolIndex * 3;
 
         createRobot(
             location.x + Math.cos(patrolPhase) * patrolRadius,
@@ -1565,6 +2474,30 @@ scene.add(
 );
 scene.add(directionalLight.target);
 
+// ---------------------------------------------------
+// Industrial Lighting
+// ---------------------------------------------------
+
+function createIndustrialLight(x, y, z, color)
+{
+    const light =
+        new THREE.PointLight(
+            color,
+            100,
+            25
+        );
+
+    light.position.set(x, y, z);
+
+    scene.add(light);
+}
+
+createIndustrialLight(-25, 5, -55, 0x55ccff);
+createIndustrialLight(25, 5, -55, 0x55ccff);
+createIndustrialLight(-40, 5, 20, 0x55ccff);
+
+createIndustrialLight(0, 5, -28, 0xffaa44);
+
 const sunOrbitRadius = 180;
 const sunOrbitHeight = 160;
 const sunOrbitSpeed = 0.06;
@@ -1607,6 +2540,18 @@ window.addEventListener(
     "keydown",
     (event) => {
 
+        if(event.target instanceof HTMLInputElement &&
+            event.target.type === "checkbox")
+        {
+            return;
+        }
+
+        if(event.target instanceof HTMLButtonElement &&
+            (event.code === "Space" || event.key === "Enter"))
+        {
+            return;
+        }
+
         if(event.key.toLowerCase() === "r" &&
         (gameOver || missionComplete))
         {
@@ -1616,11 +2561,13 @@ window.addEventListener(
 
         keys[event.key.toLowerCase()] = true;
 
-        if(backgroundMusic.buffer &&
-    !backgroundMusic.isPlaying)
-    {
-    backgroundMusic.play();
-    }
+        if(event.key.toLowerCase() === "h" && !event.repeat)
+        {
+            setInstructionsVisible(!instructionsVisible);
+        }
+
+        audioUnlocked = true;
+        updateBackgroundMusic();
 
         if(event.key.toLowerCase() === "e"
             && !event.repeat)
@@ -1934,7 +2881,8 @@ function updateSpaceshipTakeoff(delta)
 
         objectiveStatus.textContent =
             "MISSION COMPLETE! You escaped the planet " +
-            "and rescued all three miners! Press R to restart.";
+            "and rescued all " + totalPrisoners +
+            " miners! Press R to restart.";
 
         objectiveStatus.style.background =
             "rgba(52, 180, 120, 0.92)";
@@ -1992,7 +2940,8 @@ function checkInteraction()
                 {
                     objectiveStatus.textContent =
                         "Cell locked. Find a glowing key! | Keys " +
-                        keysCollected + "/3 | E: interact";
+                        keysCollected + "/" + totalPrisonKeys +
+                        " | E: interact";
                     return;
                 }
 
@@ -2001,24 +2950,20 @@ function checkInteraction()
                 nearbyCell.freed = true;
                 nearbyCell.door.position.x = 5;
 
-                const cellObstacleIndex =
-                    terrainObstacles.indexOf(nearbyCell.group);
+                nearbyCell.warningLight.material.color.setHex(
+                0x33ff66
+                );
 
-                if(cellObstacleIndex !== -1)
-                {
-                    terrainObstacles.splice(cellObstacleIndex, 1);
-                }
+                nearbyCell.warningLight.material.emissive.setHex(
+                0x00ff44
+                );
+
+                removeTerrainObstacle(nearbyCell.group);
+                startPrisonerEscape(nearbyCell);
 
                 updateObjectiveStatus();
 
-                if(collectSound.buffer)
-                {
-                    if(collectSound.isPlaying)
-                    {
-                        collectSound.stop();
-                    }
-                    collectSound.play();
-                }
+                playPickupSound();
                 return;
             }
         }
@@ -2058,15 +3003,7 @@ function checkInteraction()
         keysCollected++;
         updateObjectiveStatus();
 
-        if(collectSound.buffer)
-        {
-            if(collectSound.isPlaying)
-            {
-                collectSound.stop();
-            }
-
-            collectSound.play();
-        }
+        playPickupSound();
 
         return;
     }
@@ -2098,7 +3035,8 @@ function checkInteraction()
         {
             objectiveStatus.textContent =
                 "Cell locked. Find a glowing key! | Keys " +
-                keysCollected + "/3 | E: interact";
+                keysCollected + "/" + totalPrisonKeys +
+                " | E: interact";
             return;
         }
 
@@ -2107,25 +3045,20 @@ function checkInteraction()
         nearbyCell.freed = true;
         nearbyCell.door.position.x = 5;
 
-        const cellObstacleIndex =
-            terrainObstacles.indexOf(nearbyCell.group);
+        nearbyCell.warningLight.material.color.setHex(
+        0x33ff66
+        );
 
-        if(cellObstacleIndex !== -1)
-        {
-            terrainObstacles.splice(cellObstacleIndex, 1);
-        }
+        nearbyCell.warningLight.material.emissive.setHex(
+        0x00ff44
+        );
+
+        removeTerrainObstacle(nearbyCell.group);
+        startPrisonerEscape(nearbyCell);
 
         updateObjectiveStatus();
 
-        if(collectSound.buffer)
-        {
-            if(collectSound.isPlaying)
-            {
-                collectSound.stop();
-            }
-
-            collectSound.play();
-        }
+        playPickupSound();
 
         return;
     }
@@ -2205,13 +3138,7 @@ function checkInteraction()
             1
         );
 
-        const obstacleIndex =
-            terrainObstacles.indexOf(blueCrystal);
-
-        if(obstacleIndex !== -1)
-        {
-            terrainObstacles.splice(obstacleIndex, 1);
-        }
+        removeTerrainObstacle(blueCrystal);
 
         blueCharge =
             Math.min(blueChargeCapacity, blueCharge + 25);
@@ -2221,15 +3148,7 @@ function checkInteraction()
             blueCharge + "/" + blueChargeCapacity;
         weaponStatus.style.color = "#72ddff";
 
-        if(collectSound.buffer)
-        {
-            if(collectSound.isPlaying)
-            {
-                collectSound.stop();
-            }
-
-            collectSound.play();
-        }
+        playPickupSound();
 
         return;
     }
@@ -2290,15 +3209,7 @@ function checkInteraction()
         crystalsCollected++;
         updateObjectiveStatus();
 
-        if(collectSound.buffer)
-        {
-            if(collectSound.isPlaying)
-        {
-        collectSound.stop();
-    }
-
-    collectSound.play();
-    }
+        playPickupSound();
 
     }
 }
@@ -2438,6 +3349,7 @@ function fireLaser()
 
     blueCharge -= 5;
     weaponStatus.style.color = "#72ddff";
+    playPlayerShootAnimation();
 
     player.updateMatrixWorld(true);
 
@@ -2493,10 +3405,15 @@ function fireLaser()
         {
             createExplosion(target.position);
 
-            target.visible = false;
             target.userData.destroyed = true;
-
-            target.userData.searchlight.visible = false;
+            target.userData.mixer.stopAllAction();
+            target.userData.searchlight.intensity = 0;
+            target.traverse((child) => {
+                if(child.isMesh)
+                {
+                    child.visible = false;
+                }
+            });
 
                 weaponStatus.textContent =
                     "Alien destroyed! Blue Charge: " +
@@ -2510,13 +3427,16 @@ function fireLaser()
             endPoint
         ]);
 
+    const laserMaterial =
+        new THREE.LineBasicMaterial({
+            color: 0x66e6ff,
+            linewidth: 3
+        });
+
     const laser =
         new THREE.Line(
             laserGeometry,
-            new THREE.LineBasicMaterial({
-                color: 0x66e6ff,
-                linewidth: 3
-            })
+            laserMaterial
         );
 
     scene.add(laser);
@@ -2524,6 +3444,7 @@ function fireLaser()
     window.setTimeout(() => {
         scene.remove(laser);
         laserGeometry.dispose();
+        laserMaterial.dispose();
     }, 90);
 
     weaponStatus.textContent =
@@ -2549,6 +3470,11 @@ function checkCollision()
             1.5
         )
     );
+
+    if(playerBoxIntersectsCrater())
+    {
+        return true;
+    }
 
     // Rock and crystal collisions
     for(const obstacle of terrainObstacles)
@@ -2588,6 +3514,36 @@ function checkCollision()
     return false;
 }
 
+function playerBoxIntersectsCrater()
+{
+    for(const crater of craterFeatures)
+    {
+        const closestX =
+            THREE.MathUtils.clamp(
+                crater.x,
+                playerBox.min.x,
+                playerBox.max.x
+            );
+        const closestZ =
+            THREE.MathUtils.clamp(
+                crater.z,
+                playerBox.min.z,
+                playerBox.max.z
+            );
+        const offsetX = crater.x - closestX;
+        const offsetZ = crater.z - closestZ;
+        const craterEdgeRadius = crater.radius * 1.12;
+
+        if(offsetX * offsetX + offsetZ * offsetZ <
+            craterEdgeRadius * craterEdgeRadius)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 function obstacleIntersectsPlayerBox(obstacle)
 {
     if(obstacle.isMesh)
@@ -2609,16 +3565,118 @@ function obstacleIntersectsPlayerBox(obstacle)
     return intersects;
 }
 
+function cacheTerrainObstacleBounds()
+{
+    terrainObstacleBounds.clear();
+    terrainRockColliders.clear();
+
+    for(const obstacle of terrainObstacles)
+    {
+        const bounds = new THREE.Box3().setFromObject(obstacle);
+
+        if(obstacle.userData.robotCollisionShape === "rock")
+        {
+            obstacle.geometry.computeBoundingSphere();
+            const rotation = new THREE.Matrix4()
+                .makeRotationFromEuler(obstacle.rotation)
+                .elements;
+            const radius = obstacle.geometry.boundingSphere.radius;
+            const scale = obstacle.scale;
+
+            terrainRockColliders.set(obstacle, {
+                centerX: obstacle.position.x,
+                centerZ: obstacle.position.z,
+                radiusX: radius * Math.hypot(
+                    rotation[0] * scale.x,
+                    rotation[4] * scale.y,
+                    rotation[8] * scale.z
+                ),
+                radiusZ: radius * Math.hypot(
+                    rotation[2] * scale.x,
+                    rotation[6] * scale.y,
+                    rotation[10] * scale.z
+                ),
+                minY: bounds.min.y,
+                maxY: bounds.max.y
+            });
+        }
+        else
+        {
+            terrainObstacleBounds.set(obstacle, bounds);
+        }
+    }
+}
+
+function removeTerrainObstacle(obstacle)
+{
+    const obstacleIndex = terrainObstacles.indexOf(obstacle);
+
+    if(obstacleIndex !== -1)
+    {
+        terrainObstacles.splice(obstacleIndex, 1);
+        terrainObstacleBounds.delete(obstacle);
+        terrainRockColliders.delete(obstacle);
+    }
+}
+
 // ---------------------------------------------------
 // Robot Patrol and Chase
 // ---------------------------------------------------
 
-function isRobotPositionBlocked(x, z)
+function isRobotPositionBlocked(x, z, robot)
 {
-    return prisonCells.some((cell) =>
+    if(prisonCells.some((cell) =>
         Math.abs(x - cell.group.position.x) < 3.5 &&
         Math.abs(z - cell.group.position.z) < 3.5
+    ))
+    {
+        return true;
+    }
+
+    robotCollisionBox.setFromCenterAndSize(
+        new THREE.Vector3(x, 1, z),
+        new THREE.Vector3(1.5, 2, 1.5)
     );
+
+    for(const bounds of terrainObstacleBounds.values())
+    {
+        if(robotCollisionBox.intersectsBox(bounds))
+        {
+            return true;
+        }
+    }
+
+    for(const collider of terrainRockColliders.values())
+    {
+        if(robotCollisionBox.max.y < collider.minY ||
+            robotCollisionBox.min.y > collider.maxY)
+        {
+            continue;
+        }
+
+        const radiusX = collider.radiusX + 0.7;
+        const radiusZ = collider.radiusZ + 0.7;
+        const dx = (x - collider.centerX) / radiusX;
+        const dz = (z - collider.centerZ) / radiusZ;
+        const nextMetric = dx * dx + dz * dz;
+
+        if(nextMetric < 1)
+        {
+            const currentDx =
+                (robot.position.x - collider.centerX) / radiusX;
+            const currentDz =
+                (robot.position.z - collider.centerZ) / radiusZ;
+            const currentMetric =
+                currentDx * currentDx + currentDz * currentDz;
+
+            if(currentMetric >= 1 || nextMetric <= currentMetric)
+            {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 function moveRobotSafely(robot, direction, distance)
@@ -2626,19 +3684,19 @@ function moveRobotSafely(robot, direction, distance)
     const nextX = robot.position.x + direction.x * distance;
     const nextZ = robot.position.z + direction.z * distance;
 
-    if(!isRobotPositionBlocked(nextX, nextZ))
+    if(!isRobotPositionBlocked(nextX, nextZ, robot))
     {
         robot.position.x = nextX;
         robot.position.z = nextZ;
         return;
     }
 
-    if(!isRobotPositionBlocked(nextX, robot.position.z))
+    if(!isRobotPositionBlocked(nextX, robot.position.z, robot))
     {
         robot.position.x = nextX;
     }
 
-    if(!isRobotPositionBlocked(robot.position.x, nextZ))
+    if(!isRobotPositionBlocked(robot.position.x, nextZ, robot))
     {
         robot.position.z = nextZ;
     }
@@ -2690,15 +3748,7 @@ function collectHealthPickup()
                 1
             );
 
-            if(collectSound.buffer)
-            {
-                if(collectSound.isPlaying)
-                {
-                    collectSound.stop();
-                }
-
-                collectSound.play();
-            }
+            playPickupSound();
 
             return true;
         }
@@ -2765,6 +3815,40 @@ function damagePlayer()
     }
 }
 
+function fireTowerShot(robot)
+{
+    const searchlight = robot.userData.searchlight;
+    const beamStart =
+        searchlight.getWorldPosition(new THREE.Vector3());
+    const beamEnd =
+        player.position.clone();
+
+    beamEnd.y += 1;
+
+    const beamGeometry =
+        new THREE.BufferGeometry().setFromPoints([
+            beamStart,
+            beamEnd
+        ]);
+    const beamMaterial =
+        new THREE.LineBasicMaterial({
+            color: 0xff3028,
+            transparent: true,
+            opacity: 0.95
+        });
+    const beam =
+        new THREE.Line(beamGeometry, beamMaterial);
+
+    scene.add(beam);
+    window.setTimeout(() => {
+        scene.remove(beam);
+        beamGeometry.dispose();
+        beamMaterial.dispose();
+    }, 120);
+
+    damagePlayer();
+}
+
 function updateRobots()
 {
     if(!player || gameOver || missionComplete)
@@ -2776,24 +3860,23 @@ function updateRobots()
 
         if(robot.userData.destroyed)
         {
-            robot.userData.searchlight.visible = false;
             return;
         }
 
         if(robot.userData.isTowerGuard)
         {
-            const lightDirection =
+            const patrolDirection =
                 robot.userData.lightDirection;
 
-            lightDirection.set(
+            patrolDirection.set(
                 -robot.position.x,
                 0,
                 -robot.position.z
             );
 
-            if(lightDirection.lengthSq() > 0)
+            if(patrolDirection.lengthSq() > 0)
             {
-                lightDirection.normalize();
+                patrolDirection.normalize();
             }
 
             robot.lookAt(
@@ -2804,13 +3887,45 @@ function updateRobots()
 
             robot.userData.searchlight.target.position.set(
                 robot.position.x +
-                    lightDirection.x *
+                    patrolDirection.x *
                     robot.userData.searchlight.distance,
                 0.5,
                 robot.position.z +
-                    lightDirection.z *
+                    patrolDirection.z *
                     robot.userData.searchlight.distance
             );
+
+            const searchlight =
+                robot.userData.searchlight;
+            const lightOrigin =
+                searchlight.getWorldPosition(
+                    new THREE.Vector3()
+                );
+            const coneDirection =
+                searchlight.target.position.clone()
+                    .sub(lightOrigin)
+                    .normalize();
+            const playerTarget =
+                player.position.clone();
+
+            playerTarget.y += 1;
+
+            const toPlayer =
+                playerTarget.sub(lightOrigin);
+            const distanceToPlayer = toPlayer.length();
+            const playerInSearchlight =
+                distanceToPlayer <= searchlight.distance &&
+                distanceToPlayer > 0 &&
+                coneDirection.dot(toPlayer.normalize()) >=
+                    Math.cos(searchlight.angle);
+
+            if(playerInSearchlight &&
+                Date.now() >= robot.userData.nextShotTime)
+            {
+                robot.userData.nextShotTime =
+                    Date.now() + 2000;
+                fireTowerShot(robot);
+            }
 
             return;
         }
@@ -2924,6 +4039,214 @@ function updateRobots()
     });
 }
 
+function isPrisonerPathBlocked(x, z)
+{
+    prisonerPathBox.setFromCenterAndSize(
+        prisonerPathCenter.set(x, 1, z),
+        prisonerPathSize
+    );
+
+    for(const bounds of terrainObstacleBounds.values())
+    {
+        if(prisonerPathBox.intersectsBox(bounds))
+        {
+            return true;
+        }
+    }
+
+    for(const collider of terrainRockColliders.values())
+    {
+        if(prisonerPathBox.max.y < collider.minY ||
+            prisonerPathBox.min.y > collider.maxY)
+        {
+            continue;
+        }
+
+        const dx =
+            (x - collider.centerX) / (collider.radiusX + 0.8);
+        const dz =
+            (z - collider.centerZ) / (collider.radiusZ + 0.8);
+
+        if(dx * dx + dz * dz < 1)
+        {
+            return true;
+        }
+    }
+
+    for(const crater of craterFeatures)
+    {
+        const closestX =
+            THREE.MathUtils.clamp(
+                crater.x,
+                prisonerPathBox.min.x,
+                prisonerPathBox.max.x
+            );
+        const closestZ =
+            THREE.MathUtils.clamp(
+                crater.z,
+                prisonerPathBox.min.z,
+                prisonerPathBox.max.z
+            );
+        const offsetX = crater.x - closestX;
+        const offsetZ = crater.z - closestZ;
+        const craterEdgeRadius = crater.radius * 1.12;
+
+        if(offsetX * offsetX + offsetZ * offsetZ <
+            craterEdgeRadius * craterEdgeRadius)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function findPrisonerEscapePath(startX, startZ, goalX, goalZ)
+{
+    const gridMinimum = -120;
+    const gridStep = 2;
+    const gridSize = 121;
+    const cellCount = gridSize * gridSize;
+    const toGridCoordinate = (coordinate) =>
+        THREE.MathUtils.clamp(
+            Math.round((coordinate - gridMinimum) / gridStep),
+            0,
+            gridSize - 1
+        );
+    const startColumn = toGridCoordinate(startX);
+    const startRow = toGridCoordinate(startZ);
+    const goalColumn = toGridCoordinate(goalX);
+    const goalRow = toGridCoordinate(goalZ);
+    const startIndex = startRow * gridSize + startColumn;
+    const goalIndex = goalRow * gridSize + goalColumn;
+    const parent = new Int32Array(cellCount);
+    const visited = new Uint8Array(cellCount);
+    const queue = new Int32Array(cellCount);
+    const directions = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1]
+    ];
+
+    parent.fill(-1);
+    visited[startIndex] = 1;
+    queue[0] = startIndex;
+
+    let queueStart = 0;
+    let queueEnd = 1;
+
+    while(queueStart < queueEnd && !visited[goalIndex])
+    {
+        const currentIndex = queue[queueStart++];
+        const column = currentIndex % gridSize;
+        const row = Math.floor(currentIndex / gridSize);
+
+        for(const [columnOffset, rowOffset] of directions)
+        {
+            const nextColumn = column + columnOffset;
+            const nextRow = row + rowOffset;
+
+            if(nextColumn < 0 ||
+                nextColumn >= gridSize ||
+                nextRow < 0 ||
+                nextRow >= gridSize)
+            {
+                continue;
+            }
+
+            const nextIndex = nextRow * gridSize + nextColumn;
+
+            if(visited[nextIndex])
+            {
+                continue;
+            }
+
+            const x = gridMinimum + nextColumn * gridStep;
+            const z = gridMinimum + nextRow * gridStep;
+
+            if(isPrisonerPathBlocked(x, z))
+            {
+                continue;
+            }
+
+            visited[nextIndex] = 1;
+            parent[nextIndex] = currentIndex;
+            queue[queueEnd++] = nextIndex;
+        }
+    }
+
+    if(!visited[goalIndex])
+    {
+        return null;
+    }
+
+    const path = [];
+
+    for(let index = goalIndex; index !== startIndex; index = parent[index])
+    {
+        const column = index % gridSize;
+        const row = Math.floor(index / gridSize);
+
+        path.push(new THREE.Vector3(
+            gridMinimum + column * gridStep,
+            0,
+            gridMinimum + row * gridStep
+        ));
+    }
+
+    path.reverse();
+    return path;
+}
+
+function startPrisonerEscape(cell)
+{
+    if(!cell.freed ||
+        !cell.prisoner ||
+        cell.escapeStarted)
+    {
+        return;
+    }
+
+    const startX = cell.group.position.x;
+    const startZ = cell.group.position.z + 4.5;
+    const cellIndex = prisonCells.indexOf(cell);
+    const exitX =
+        (cellIndex - (totalPrisoners - 1) / 2) * 4;
+    const path =
+        findPrisonerEscapePath(startX, startZ, exitX, 116);
+
+    if(!path)
+    {
+        console.error(
+            "Unable to find a clear route from the freed cell to the prison entrance."
+        );
+        return;
+    }
+
+    cell.group.remove(cell.prisoner);
+    scene.add(cell.prisoner);
+    cell.prisoner.position.set(startX, 0, startZ);
+    cell.escapePath = path;
+    cell.escapeWaypointIndex = 0;
+    cell.escapeStarted = true;
+
+    const runAnimation =
+        cell.prisonerAnimations.find((animation) =>
+            /run/i.test(animation.name)
+        );
+
+    if(runAnimation)
+    {
+        cell.prisonerMixer =
+            new THREE.AnimationMixer(cell.prisoner);
+        cell.prisonerRunAction =
+            cell.prisonerMixer.clipAction(runAnimation);
+        cell.prisonerRunAction.setLoop(THREE.LoopRepeat, Infinity);
+        cell.prisonerRunAction.play();
+    }
+}
+
 function updatePrisoners(delta)
 {
     prisonKeys.forEach((key) => {
@@ -2933,17 +4256,78 @@ function updatePrisoners(delta)
     });
 
     prisonCells.forEach((cell) => {
-        if(!cell.freed || !cell.prisoner || cell.escaped)
+        if(!cell.prisoner)
         {
             return;
         }
 
-        cell.prisoner.rotation.y = Math.PI;
-        cell.prisoner.position.z += delta * 2;
+        if(cell.prisonerMixer)
+        {
+            const position = cell.prisoner.position.clone();
+            cell.prisonerMixer.update(delta);
+            cell.prisoner.position.copy(position);
+        }
 
-        if(cell.prisoner.position.z >= 7)
+        if(!cell.freed ||
+            !cell.escapeStarted ||
+            cell.escaped)
+        {
+            return;
+        }
+
+        let movementRemaining = delta * 8;
+
+        while(movementRemaining > 0 &&
+            cell.escapeWaypointIndex < cell.escapePath.length)
+        {
+            const waypoint =
+                cell.escapePath[cell.escapeWaypointIndex];
+            const direction =
+                waypoint.clone().sub(cell.prisoner.position);
+
+            direction.y = 0;
+            const distance = direction.length();
+
+            if(distance < 0.001)
+            {
+                cell.escapeWaypointIndex++;
+                continue;
+            }
+
+            direction.normalize();
+            cell.prisoner.rotation.y =
+                Math.atan2(direction.x, direction.z);
+
+            const step = Math.min(movementRemaining, distance);
+            cell.prisoner.position.addScaledVector(direction, step);
+            movementRemaining -= step;
+
+            if(step === distance)
+            {
+                cell.escapeWaypointIndex++;
+            }
+        }
+
+        if(cell.escapeWaypointIndex >= cell.escapePath.length)
         {
             cell.escaped = true;
+
+            if(cell.prisonerRunAction)
+            {
+                cell.prisonerRunAction.stop();
+
+                const idleAnimation =
+                    cell.prisonerAnimations.find((animation) =>
+                        /idle/i.test(animation.name)
+                    );
+
+                if(idleAnimation)
+                {
+                    cell.prisonerRunAction =
+                        cell.prisonerMixer.clipAction(idleAnimation);
+                    cell.prisonerRunAction.play();
+                }
+            }
         }
     });
 }
@@ -2964,18 +4348,32 @@ function animate()
     updateSunOrbit(delta);
     updatePrisoners(delta);
 
-robotMixers.forEach((mixer) => {
-    mixer.update(delta);
+    if(alienMixer)
+    {
+        alienMixer.update(delta);
+    }
+
+    if(playerMixer)
+    {
+        playerMixer.update(delta);
+    }
+
+    faceAlienTowardPlayer();
+
+robots.forEach((robot) => {
+    if(!robot.userData.destroyed)
+    {
+        robot.userData.mixer.update(delta);
+    }
 });
 
 if(alien)
 {
-    const elapsed =
-        (Date.now() - alienStartTime) / 1000;
-
-    if(elapsed > 12)
+    if(alienStartTime &&
+        (Date.now() - alienStartTime) / 1000 > 12)
     {
         alienDialogue.style.display = "none";
+        alienStartTime = null;
     }
 }
 
@@ -3024,8 +4422,11 @@ if(player && !gameOver && !missionComplete)
         {
             movement.normalize();
 
-            player.position.x += movement.x * playerSpeed;
-            player.position.z += movement.z * playerSpeed;
+            const movementSpeed =
+                keys["shift"] ? playerRunSpeed : playerSpeed;
+
+            player.position.x += movement.x * movementSpeed;
+            player.position.z += movement.z * movementSpeed;
             player.rotation.y =
                 Math.atan2(movement.x, movement.z);
         }
@@ -3051,11 +4452,19 @@ if(player && !gameOver && !missionComplete)
     {
         player.position.copy(oldPosition);
     }
+
+    const playerMoved =
+        player.position.distanceToSquared(oldPosition) > 0.0001;
+
+    updatePlayerAnimation(
+        playerMoved,
+        playerMoved && keys["shift"]
+    );
 }
     updateRobots();
     updateInteractionPrompt();
 
-    if(player)
+if(player)
 {
         weaponStatus.textContent =
             "Laser: F / Space | Blue Charge: " +
@@ -3080,7 +4489,17 @@ if(player && !gameOver && !missionComplete)
             1.5 + Math.sin(Date.now() * 0.003) * 0.3;
     });
 
-    if(player)
+    bluePowerSources.forEach((crystal) => {
+
+        crystal.rotation.y += 0.02;
+
+        crystal.position.y =
+            1.5 + Math.sin(
+                Date.now() * 0.003 + crystal.userData.floatPhase
+            ) * 0.3;
+    });
+
+    if(player && !freeMapCameraEnabled)
     {
         const playerTarget =
             new THREE.Vector3(
