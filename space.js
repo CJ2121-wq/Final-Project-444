@@ -50,6 +50,14 @@ let prisonersFreed = 0;
 const totalPrisoners = 3;
 
 let missionComplete = false;
+let playerHealth = 100;
+
+const maxHealth = 100;
+const robotDamage = 10;
+const attackCooldown = 1500;
+
+let lastDamageTime = 0;
+let gameOver = false;
 
 const scene =
     new THREE.Scene();
@@ -274,6 +282,60 @@ weaponStatus.textContent =
 document.body.appendChild(
     weaponStatus
 );
+
+// ---------------------------------------------------
+// Player Health UI
+// ---------------------------------------------------
+
+const healthContainer =
+    document.createElement("div");
+
+Object.assign(healthContainer.style, {
+    position: "fixed",
+    top: "20px",
+    left: "20px",
+    width: "200px",
+    padding: "12px",
+    background: "rgba(20, 24, 38, 0.88)",
+    color: "#ffffff",
+    fontFamily: "monospace",
+    borderRadius: "6px",
+    zIndex: "10"
+});
+
+const healthText =
+    document.createElement("div");
+
+healthText.textContent = "Health: 100/100";
+
+const healthBackground =
+    document.createElement("div");
+
+Object.assign(healthBackground.style, {
+    width: "100%",
+    height: "15px",
+    background: "#333333",
+    marginTop: "8px",
+    borderRadius: "4px"
+});
+
+const healthBar =
+    document.createElement("div");
+
+Object.assign(healthBar.style, {
+    width: "100%",
+    height: "100%",
+    background: "#39cc66",
+    borderRadius: "4px",
+    transition: "width 0.2s"
+});
+
+healthBackground.appendChild(healthBar);
+
+healthContainer.appendChild(healthText);
+healthContainer.appendChild(healthBackground);
+
+document.body.appendChild(healthContainer);
 
 const interactionStatus =
     document.createElement("div");
@@ -1483,6 +1545,13 @@ window.addEventListener(
     "keydown",
     (event) => {
 
+        if(event.key.toLowerCase() === "r" &&
+        (gameOver || missionComplete))
+        {
+            window.location.reload();
+            return;
+        }
+
         keys[event.key.toLowerCase()] = true;
 
         if(backgroundMusic.buffer &&
@@ -1575,6 +1644,12 @@ function findRootInteractionObject(hitObject)
 
 function updateInteractionPrompt()
 {
+    if(gameOver || missionComplete)
+    {
+        interactionStatus.style.display = "none";
+        return;
+    }
+
     const hit =
         getForwardRayHit(8, rayInteractionObjects);
 
@@ -1632,7 +1707,7 @@ function updateInteractionPrompt()
 
 function checkInteraction()
 {
-    if(!player || missionComplete)
+    if(!player || missionComplete || gameOver)
     {
         return;
     }
@@ -2109,6 +2184,10 @@ function updateExplosions(delta)
 
 function fireLaser()
 {
+    if(gameOver || missionComplete)
+    {
+    return;
+    }
     if(!player || blueCharge < 5)
     {
         weaponStatus.textContent =
@@ -2325,9 +2404,61 @@ function moveRobotSafely(robot, direction, distance)
     }
 }
 
+// ---------------------------------------------------
+// Player Damage
+// ---------------------------------------------------
+
+function damagePlayer()
+{
+    if(gameOver || missionComplete)
+    {
+        return;
+    }
+
+    const currentTime = Date.now();
+
+    if(currentTime - lastDamageTime < attackCooldown)
+    {
+        return;
+    }
+
+    lastDamageTime = currentTime;
+
+    playerHealth =
+        Math.max(0, playerHealth - robotDamage);
+
+    healthText.textContent =
+        "Health: " + playerHealth + "/" + maxHealth;
+
+    healthBar.style.width =
+        (playerHealth / maxHealth * 100) + "%";
+
+    if(playerHealth <= 30)
+    {
+        healthBar.style.background = "#e34b4b";
+    }
+    else if(playerHealth <= 60)
+    {
+        healthBar.style.background = "#e4bb39";
+    }
+
+    if(playerHealth === 0)
+    {
+        gameOver = true;
+
+        objectiveStatus.textContent =
+            "GAME OVER! You were defeated by the robots. Press R to restart.";
+
+        objectiveStatus.style.background =
+            "rgba(180, 30, 30, 0.95)";
+
+        interactionStatus.style.display = "none";
+    }
+}
+
 function updateRobots()
 {
-    if(!player)
+    if(!player || gameOver || missionComplete)
     {
         return;
     }
@@ -2423,6 +2554,11 @@ function updateRobots()
             if(action && !action.isRunning())
             {
                 action.play();
+            }
+            //Damage the player when close enough
+            if(distance <= 3.5)
+            {
+                damagePlayer();
             }
         }
 
@@ -2534,7 +2670,7 @@ if(alien)
 }
 
 // Player movement
-if(player)
+if(player && !gameOver && !missionComplete)
 {
     const oldPosition =
         player.position.clone();
