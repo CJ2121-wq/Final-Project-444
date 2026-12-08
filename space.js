@@ -14,6 +14,7 @@ let alienStartTime;
 const robots = [];
 const robotMixers = [];
 const robotActions = [];
+const explosions = [];
 
 const detectionRange = 24;
 const robotSpeed = 0.08;
@@ -1158,7 +1159,7 @@ function createRobot(
         function(gltf)
         {
             const robot = gltf.scene;
-            const towerTop = 5.6;
+            const towerTop = 8.1;
 
             robot.position.set(
                 x,
@@ -1255,7 +1256,7 @@ function createAssemblyTower(x, z, hasGuard = false)
 
     const base =
         new THREE.Mesh(
-            new THREE.CylinderGeometry(1.4, 1.8, 1.2, 8),
+            new THREE.CylinderGeometry(2.2, 2.8, 1.6, 8),
             new THREE.MeshStandardMaterial({
                 color: 0x667080,
                 roughness: 0.65,
@@ -1263,11 +1264,11 @@ function createAssemblyTower(x, z, hasGuard = false)
             })
         );
 
-    base.position.y = 0.6;
+        base.position.y = 0.8;
 
     const mast =
         new THREE.Mesh(
-            new THREE.CylinderGeometry(0.35, 0.55, 4.5, 8),
+            new THREE.CylinderGeometry(0.55, 0.85, 7.2, 8),
             new THREE.MeshStandardMaterial({
                 color: 0x929ca8,
                 roughness: 0.45,
@@ -1275,7 +1276,7 @@ function createAssemblyTower(x, z, hasGuard = false)
             })
         );
 
-    mast.position.y = 3;
+        mast.position.y = 4.8;
 
     for(const part of [base, mast])
     {
@@ -1285,11 +1286,53 @@ function createAssemblyTower(x, z, hasGuard = false)
 
     tower.add(base, mast);
 
+    for(const legX of [-1.65, 1.65])
+    {
+        for(const legZ of [-1.65, 1.65])
+        {
+            const leg =
+                new THREE.Mesh(
+                    new THREE.BoxGeometry(0.32, 6.4, 0.32),
+                    new THREE.MeshStandardMaterial({
+                        color: 0x7f8995,
+                        roughness: 0.55,
+                        metalness: 0.75
+                    })
+                );
+
+            leg.position.set(legX, 3.2, legZ);
+            leg.castShadow = true;
+            leg.receiveShadow = true;
+            tower.add(leg);
+        }
+    }
+
+    for(const railOffset of [-2.15, 2.15])
+    {
+        const railX =
+            new THREE.Mesh(
+                new THREE.BoxGeometry(4.3, 0.16, 0.16),
+                base.material
+            );
+
+        railX.position.set(0, 7.75, railOffset);
+        tower.add(railX);
+
+        const railZ =
+            new THREE.Mesh(
+                new THREE.BoxGeometry(0.16, 0.16, 4.3),
+                base.material
+            );
+
+        railZ.position.set(railOffset, 7.75, 0);
+        tower.add(railZ);
+    }
+
     if(hasGuard)
     {
         const platform =
             new THREE.Mesh(
-                new THREE.CylinderGeometry(1.5, 1.7, 0.35, 8),
+                new THREE.CylinderGeometry(2.5, 2.8, 0.45, 8),
                 new THREE.MeshStandardMaterial({
                     color: 0x667080,
                     roughness: 0.65,
@@ -1297,7 +1340,7 @@ function createAssemblyTower(x, z, hasGuard = false)
                 })
             );
 
-        platform.position.y = 5.425;
+        platform.position.y = 7.775;
         platform.castShadow = true;
         platform.receiveShadow = true;
         tower.add(platform);
@@ -1323,7 +1366,7 @@ function createAssemblyTower(x, z, hasGuard = false)
                 })
             );
 
-        beacon.position.y = 5.5;
+        beacon.position.y = 8.1;
         beacon.castShadow = true;
         beacon.receiveShadow = true;
         tower.add(beacon);
@@ -1501,8 +1544,16 @@ function getForwardRayHit(range, objects)
     raycaster.set(origin, direction);
     raycaster.far = range;
 
+    const activeObjects =
+    objects.filter((object) =>
+        !object.userData.destroyed
+    );
+
     const hits =
-        raycaster.intersectObjects(objects, true);
+        raycaster.intersectObjects(
+        activeObjects,
+        true
+    );
 
     return hits.length > 0 ? hits[0] : null;
 }
@@ -1936,6 +1987,118 @@ function checkInteraction()
     }
 }
 
+// ---------------------------------------------------
+// Robot Explosion Effect
+// ---------------------------------------------------
+
+function createExplosion(position)
+{
+    const explosion = new THREE.Group();
+
+    explosion.position.copy(position);
+    explosion.position.y += 1.5;
+
+    const particles = [];
+
+    for(let i = 0; i < 30; i++)
+    {
+        const particle =
+            new THREE.Mesh(
+                new THREE.SphereGeometry(
+                    0.25,
+                    8,
+                    8
+                ),
+
+                new THREE.MeshBasicMaterial({
+                    color: Math.random() < 0.5
+                        ? 0xff6600
+                        : 0xffdd00,
+
+                    transparent: true,
+                    opacity: 1
+                })
+            );
+
+        const velocity =
+            new THREE.Vector3(
+                (Math.random() - 0.5) * 10,
+                Math.random() * 6,
+                (Math.random() - 0.5) * 10
+            );
+
+        explosion.add(particle);
+
+        particles.push({
+            mesh: particle,
+            velocity: velocity
+        });
+    }
+
+    const light =
+        new THREE.PointLight(
+            0xff6600,
+            100,
+            15
+        );
+
+    explosion.add(light);
+
+    scene.add(explosion);
+
+    explosions.push({
+        group: explosion,
+        particles: particles,
+        light: light,
+        age: 0
+    });
+}
+
+function updateExplosions(delta)
+{
+    for(let i = explosions.length - 1; i >= 0; i--)
+    {
+        const explosion = explosions[i];
+
+        explosion.age += delta;
+
+        const remaining =
+            Math.max(0, 1 - explosion.age);
+
+        explosion.particles.forEach((particle) => {
+
+            particle.mesh.position.addScaledVector(
+                particle.velocity,
+                delta
+            );
+
+            particle.mesh.scale.setScalar(
+                remaining
+            );
+
+            particle.mesh.material.opacity =
+                remaining;
+        });
+
+        explosion.light.intensity =
+            100 * remaining;
+
+        // Remove explosion after one second
+        if(explosion.age >= 1)
+        {
+            scene.remove(explosion.group);
+
+            explosion.particles.forEach((particle) => {
+
+                particle.mesh.geometry.dispose();
+                particle.mesh.material.dispose();
+            });
+
+            explosions.splice(i, 1);
+        }
+    }
+}
+
 function fireLaser()
 {
     if(!player || blueCharge < 5)
@@ -1970,8 +2133,16 @@ function fireLaser()
     raycaster.set(origin, direction);
     raycaster.far = 30;
 
+    const activeRobots =
+    robots.filter((robot) =>
+        !robot.userData.destroyed
+    );
+
     const hits =
-        raycaster.intersectObjects(robots, true);
+        raycaster.intersectObjects(
+            activeRobots,
+         true
+     );
 
     let endPoint =
         origin.clone().add(
@@ -1990,14 +2161,19 @@ function fireLaser()
             target = target.parent;
         }
 
-        if(robots.includes(target))
+        if(robots.includes(target) &&
+        !target.userData.destroyed)
         {
+            createExplosion(target.position);
+
             target.visible = false;
             target.userData.destroyed = true;
 
-            weaponStatus.textContent =
-                "Alien destroyed! Blue Charge: " +
-                blueCharge + "/" + blueChargeCapacity;
+            target.userData.searchlight.visible = false;
+
+                weaponStatus.textContent =
+                    "Alien destroyed! Blue Charge: " +
+                    blueCharge + "/" + blueChargeCapacity;
         }
     }
 
@@ -2059,6 +2235,10 @@ function checkCollision()
     // Robot collisions
     for(const robot of robots)
     {
+        if(robot.userData.destroyed)
+    {
+        continue;
+    }
         obstacleBox.setFromCenterAndSize(
             new THREE.Vector3(
                 robot.position.x,
@@ -2154,20 +2334,24 @@ function updateRobots()
 
         if(robot.userData.isTowerGuard)
         {
-            const angle =
-                Date.now() * 0.001 * 0.18 +
-                robot.userData.patrolPhase;
             const lightDirection =
-                robot.userData.lightDirection.set(
-                    Math.cos(angle),
-                    0,
-                    Math.sin(angle)
-                );
+                robot.userData.lightDirection;
+
+            lightDirection.set(
+                -robot.position.x,
+                0,
+                -robot.position.z
+            );
+
+            if(lightDirection.lengthSq() > 0)
+            {
+                lightDirection.normalize();
+            }
 
             robot.lookAt(
-                robot.position.x + lightDirection.x,
+                0,
                 robot.position.y,
-                robot.position.z + lightDirection.z
+                0
             );
 
             robot.userData.searchlight.target.position.set(
@@ -2322,6 +2506,7 @@ function animate()
     );
 
     const delta = clock.getDelta();
+    updateExplosions(delta);
     updateSunOrbit(delta);
     updatePrisoners(delta);
 
