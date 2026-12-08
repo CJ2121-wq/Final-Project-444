@@ -1439,7 +1439,7 @@ window.addEventListener(
     "keydown",
     (event) => {
 
-        keys[event.key] = true;
+        keys[event.key.toLowerCase()] = true;
 
         if(backgroundMusic.buffer &&
     !backgroundMusic.isPlaying)
@@ -1465,7 +1465,7 @@ window.addEventListener(
 window.addEventListener(
     "keyup",
     (event) => {
-        keys[event.key] = false;
+        keys[event.key.toLowerCase()] = false;
     }
 );
 
@@ -2346,25 +2346,25 @@ if(player)
     const oldPosition =
         player.position.clone();
 
-    if(keys["ArrowUp"])
+    if(keys["w"])
     {
         player.position.z -= playerSpeed;
         player.rotation.y = Math.PI;
     }
 
-    if(keys["ArrowDown"])
+    if(keys["s"])
     {
         player.position.z += playerSpeed;
         player.rotation.y = 0;
     }
 
-    if(keys["ArrowLeft"])
+    if(keys["a"])
     {
         player.position.x -= playerSpeed;
         player.rotation.y = -Math.PI / 2;
     }
 
-    if(keys["ArrowRight"])
+    if(keys["d"])
     {
         player.position.x += playerSpeed;
         player.rotation.y = Math.PI / 2;
